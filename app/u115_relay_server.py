@@ -11,6 +11,7 @@
 """
 
 import argparse
+import hmac
 import http.cookies
 import http.server
 import json
@@ -45,6 +46,10 @@ DEFAULT_EXEC_MODE = "direct_115"
 WORKER_ONLINE_TTL_SEC = 35.0
 MAX_HISTORY_RECORDS = 100
 MAX_LINKS_PER_TASK = 100
+DIR_CACHE_TTL_SEC = 30.0
+AUTH_FAIL_WINDOW_SEC = 60.0
+AUTH_MAX_FAILURES = 10
+AUTH_LOCK_SEC = 300.0
 ALLOWED_APP_SLOTS = ("tv", "wechatmini", "alipaymini", "android", "linux", "web")
 DEFAULT_115_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -270,6 +275,73 @@ def load_or_create_config(config_path):
     return cfg
 
 
+def _atomic_write_json(path, payload):
+    """原子写入 JSON 并收紧目录 (0700) 与敏感状态文件 (0600) 权限."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        if os.name == "posix":
+            try:
+                os.chmod(parent, 0o700)
+            except OSError:
+                pass
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    if os.name == "posix":
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+    os.replace(tmp_path, path)
+
+
+class AuthRateLimiter:
+    """按来源 IP 统计鉴权失败次数，在时间窗口内超限即临时锁定防爆破."""
+
+    def __init__(self, window_sec=AUTH_FAIL_WINDOW_SEC, max_failures=AUTH_MAX_FAILURES, lock_sec=AUTH_LOCK_SEC):
+        self.window_sec = float(window_sec)
+        self.max_failures = int(max_failures)
+        self.lock_sec = float(lock_sec)
+        self._lock = threading.Lock()
+        self._failures = {}
+        self._locked_until = {}
+
+    def is_locked(self, client_ip):
+        ip = str(client_ip or "unknown")
+        now = time.monotonic()
+        with self._lock:
+            until = self._locked_until.get(ip, 0.0)
+            if until > now:
+                return True, max(1, int(until - now + 0.999))
+            if ip in self._locked_until:
+                del self._locked_until[ip]
+            return False, 0
+
+    def record_failure(self, client_ip):
+        ip = str(client_ip or "unknown")
+        now = time.monotonic()
+        cutoff = now - self.window_sec
+        with self._lock:
+            until = self._locked_until.get(ip, 0.0)
+            if until > now:
+                return True, max(1, int(until - now + 0.999))
+            events = [ts for ts in self._failures.get(ip, []) if ts >= cutoff]
+            events.append(now)
+            if len(events) >= self.max_failures:
+                self._failures.pop(ip, None)
+                self._locked_until[ip] = now + self.lock_sec
+                return True, max(1, int(self.lock_sec + 0.999))
+            self._failures[ip] = events
+            return False, 0
+
+    def record_success(self, client_ip):
+        ip = str(client_ip or "unknown")
+        with self._lock:
+            self._failures.pop(ip, None)
+            self._locked_until.pop(ip, None)
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """禁止自动跟随 HTTP 重定向，便于识别 115 登录过期跳转."""
 
@@ -309,6 +381,7 @@ class Direct115Engine:
         }
         self.qr_sessions = {}
         self._cached_space = {"uid": "", "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
+        self._dir_cache = {}
         self._last_write_mono = 0.0
         self._opener = urllib.request.build_opener(_NoRedirectHandler)
         self._load_state()
@@ -345,11 +418,7 @@ class Direct115Engine:
         if not self.state_path:
             return
         try:
-            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
-            tmp_path = self.state_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self.state, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, self.state_path)
+            _atomic_write_json(self.state_path, self.state)
         except Exception:
             pass
 
@@ -455,6 +524,7 @@ class Direct115Engine:
             self.state["haltedMessage"] = message
             self.state["haltedAt"] = now_ms()
             self._cached_space = {"uid": "", "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
+            self._dir_cache.clear()
             self._persist_locked()
             self.wake_cond.notify_all()
         if self.store is not None:
@@ -479,6 +549,7 @@ class Direct115Engine:
             self.state["haltedMessage"] = ""
             self.state["haltedAt"] = 0
             self._cached_space = {"uid": "", "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
+            self._dir_cache.clear()
             self._persist_locked()
             self.wake_cond.notify_all()
         return {"ok": True, "status": self.get_status()}
@@ -631,6 +702,7 @@ class Direct115Engine:
             self.state["haltedAt"] = 0
             self.state["lastLoginAt"] = now_ms()
             self._cached_space = {"uid": uid_val, "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
+            self._dir_cache.clear()
             self.qr_sessions.pop(u, None)
             self._persist_locked()
             self.wake_cond.notify_all()
@@ -939,6 +1011,12 @@ class Direct115Engine:
             return {"ok": False, "error": self.state["haltedReason"], "message": self.state["haltedMessage"]}
 
         target_cid = str(cid or "0").strip() or "0"
+        now_mono = time.monotonic()
+        with self.lock:
+            cached = self._dir_cache.get(target_cid)
+            if cached and (now_mono - cached["fetchedAt"] < DIR_CACHE_TTL_SEC):
+                return json.loads(json.dumps(cached["payload"]))
+
         url = (
             f"{self.webapi_base}/files?aid=1&cid={urllib.parse.quote(target_cid)}"
             f"&o=user_ptime&asc=0&offset=0&show_dir=1&limit=200&natsort=1&format=json"
@@ -984,7 +1062,10 @@ class Direct115Engine:
                         "name": str(p.get("name") or "根目录"),
                     })
 
-        return {"ok": True, "cid": target_cid, "path": path_crumbs, "dirs": dirs}
+        result = {"ok": True, "cid": target_cid, "path": path_crumbs, "dirs": dirs}
+        with self.lock:
+            self._dir_cache[target_cid] = {"fetchedAt": time.monotonic(), "payload": json.loads(json.dumps(result))}
+        return result
 
     def _run_loop(self):
         while not self.stop_event.is_set():
@@ -1081,10 +1162,7 @@ class RelayStore:
                 "savedAt": now_ms(),
                 "tasks": [self.tasks[tid] for tid in self.order],
             }
-            tmp_path = self.queue_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, self.queue_path)
+            _atomic_write_json(self.queue_path, payload)
         except Exception:
             pass
 
@@ -1529,7 +1607,9 @@ class ThreadingRelayServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         super().server_close()
 
 
-def make_handler(store, required_token, admin_auth=False, direct115=None, exec_mode=DEFAULT_EXEC_MODE):
+def make_handler(store, required_token, admin_auth=False, direct115=None, exec_mode=DEFAULT_EXEC_MODE, cors_origin=None, rate_limiter=None):
+    resolved_cors = (cors_origin if cors_origin is not None else (os.environ.get("U115_CORS_ORIGIN") or "*")).strip() or "*"
+    limiter = rate_limiter if rate_limiter is not None else AuthRateLimiter()
     dashboard_html_bytes = render_dashboard_html(
         "" if admin_auth else required_token,
         admin_auth=admin_auth,
@@ -1542,12 +1622,18 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
         def log_message(self, fmt, *args):
             pass
 
+        def _send_security_headers(self):
+            self.send_header("Access-Control-Allow-Origin", resolved_cors)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "same-origin")
+
         def _send_bytes(self, status_code, body_bytes, content_type):
             self.send_response(status_code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body_bytes)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_security_headers()
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body_bytes)
@@ -1561,18 +1647,59 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_security_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Relay-Token")
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
+        def _client_ip(self):
+            peer = self.client_address[0] if self.client_address else ""
+            if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                real_ip = (self.headers.get("X-Real-IP") or "").strip()
+                if real_ip:
+                    return real_ip
+                xff = (self.headers.get("X-Forwarded-For") or "").strip()
+                if xff:
+                    first = xff.split(",", 1)[0].strip()
+                    if first:
+                        return first
+            return peer or "unknown"
+
         def _check_auth(self):
-            token = self.headers.get("X-Relay-Token", "")
-            if token != required_token:
-                self._send_json(401, {"ok": False, "error": "unauthorized", "message": "Invalid or missing X-Relay-Token"})
+            client_ip = self._client_ip()
+            locked, retry_after = limiter.is_locked(client_ip)
+            if locked:
+                self._send_json(
+                    429,
+                    {
+                        "ok": False,
+                        "error": "rate_limited",
+                        "retryAfter": retry_after,
+                        "message": f"Too many failed auth attempts, retry after {retry_after}s",
+                    },
+                )
                 return False
+
+            token = self.headers.get("X-Relay-Token", "")
+            if not hmac.compare_digest(token.encode("utf-8"), str(required_token or "").encode("utf-8")):
+                now_locked, retry_after = limiter.record_failure(client_ip)
+                if now_locked:
+                    self._send_json(
+                        429,
+                        {
+                            "ok": False,
+                            "error": "rate_limited",
+                            "retryAfter": retry_after,
+                            "message": f"Too many failed auth attempts, retry after {retry_after}s",
+                        },
+                    )
+                else:
+                    self._send_json(401, {"ok": False, "error": "unauthorized", "message": "Invalid or missing X-Relay-Token"})
+                return False
+
+            limiter.record_success(client_ip)
             return True
 
         def _read_json_body(self):
@@ -1590,7 +1717,7 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
 
         def do_OPTIONS(self):
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_security_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Relay-Token")
             self.send_header("Access-Control-Max-Age", "600")
@@ -1875,6 +2002,9 @@ def main():
     if not in_docker and host not in ("127.0.0.1", "localhost", "::1"):
         print(f"[ERROR] Refusing to bind non-loopback address outside Docker: {host}", file=sys.stderr)
         sys.exit(2)
+
+    if admin_auth and token == DEFAULT_TOKEN:
+        print("[WARN] U115_ADMIN_AUTH is enabled with the default weak token; set a strong U115_RELAY_TOKEN.", file=sys.stderr)
 
     server, _ = create_server(
         host=host,

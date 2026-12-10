@@ -2,7 +2,7 @@
 
 轻量级、零第三方依赖的 Python 3.12 Docker 服务：直接部署在 ARM64 / AMD64 VPS 上，结合独立终端席位扫码授权（如 `tv` 电视端，与桌面客户端零互踢），在公网安全提供 115 磁力/电驴离线提交、默认目录配置与实时进度监控看板（`https://115.kimwingo.kdns.fr`）。
 
-可配合独立油猴脚本项目 [115-magnet-offline.user.js](file:///d:/development/monkey/src/115-magnet-offline.user.js) (`v1.2.0`) 在任意电脑浏览器资源站一键推送，也可直接通过 `/ui` 看板或 API 使用。
+可配合独立油猴脚本 `115-magnet-offline.user.js` (`v1.2.0`) 在任意电脑浏览器资源站一键推送，也可直接通过 `/ui` 看板或 API 使用。
 
 ## 架构文档
 
@@ -20,9 +20,11 @@
    ```bash
    docker compose up -d --build
    ```
-3. **配置宿主机原生 Nginx**（已绑定 `10.0.1.146:80/443`，避开 `10.0.0.251:443` 端口占用并复用 `*.kimwingo.kdns.fr` 证书）：
+3. **配置宿主机原生 Nginx**（已绑定 `10.0.1.146:80/443`，避开 `10.0.0.251:443` 端口占用、复用 `*.kimwingo.kdns.fr` 证书并启用网关限流与扫描阻断）：
    ```bash
-   sudo cp nginx/115.kimwingo.kdns.fr.conf.example /etc/nginx/conf.d/115.kimwingo.kdns.fr.conf
+   sudo cp nginx/u115_limits.conf.example /etc/nginx/conf.d/u115_limits.conf
+   sudo cp nginx/115.kimwingo.kdns.fr.conf.example /etc/nginx/sites-available/u115-relay
+   sudo ln -sf /etc/nginx/sites-available/u115-relay /etc/nginx/sites-enabled/u115-relay
    sudo nginx -t && sudo systemctl reload nginx
    ```
 4. **扫码授权与目录设置**：
@@ -37,6 +39,6 @@
 
 ## 运行本地自动化测试
 
-```powershell
-python tests/test_vps_e2e.py
+```bash
+python3 tests/test_vps_e2e.py
 ```

@@ -1,4 +1,6 @@
-# 宿主机原生 Nginx 站点配置示例：/etc/nginx/conf.d/115.kimwingo.kdns.fr.conf
+# 宿主机原生 Nginx 站点配置示例：/etc/nginx/sites-available/u115-relay
+# 启用方式：ln -sf /etc/nginx/sites-available/u115-relay /etc/nginx/sites-enabled/u115-relay
+# 配套限流区：/etc/nginx/conf.d/u115_limits.conf (见 nginx/u115_limits.conf.example)
 #
 # 关键避坑约束（匹配当前 VPS 双网卡结构）：
 # - enp0s6 (10.0.0.251:443) 已被 xray-linux-arm64 占用，严禁写成 listen 443 通配！
@@ -8,7 +10,15 @@
 server {
     listen 10.0.1.146:80;
     server_name 115.kimwingo.kdns.fr;
-    return 301 https://$host$request_uri;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/kimwingo;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
 
 server {
@@ -18,12 +28,39 @@ server {
     ssl_certificate     /root/cert/kimwingo.kdns.fr/fullchain.pem;
     ssl_certificate_key /root/cert/kimwingo.kdns.fr/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
     ssl_session_timeout 10m;
     ssl_session_cache   shared:SSL:10m;
 
+    gzip on;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "same-origin" always;
+
+    access_log /var/log/nginx/u115_access.log;
+    error_log  /var/log/nginx/u115_error.log;
+
     client_max_body_size 4m;
 
-    location / {
+    # 阻断常见敏感文件与脚本漏洞扫描（直接断开 444）
+    location ~ /\.(?!well-known/) {
+        return 444;
+    }
+    location ~* \.(?:php|asp|aspx|jsp|cgi|pl|env|ini|bak|sql|swp)$ {
+        return 444;
+    }
+    location ~* ^/(?:wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php|phpmyadmin|pma|adminer|actuator|cgi-bin|vendor/phpunit|HNAP1|boaform) {
+        return 444;
+    }
+
+    # /api/v1/* 网关层限流（rate=60r/m + burst=20 nodelay，兼顾正常看板/扫码轮询并阻断暴力尝试）
+    location ^~ /api/v1/ {
+        limit_req zone=u115_api burst=20 nodelay;
+        limit_req_status 429;
+
         proxy_pass http://127.0.0.1:11580;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
@@ -36,5 +73,17 @@ server {
         proxy_read_timeout    60s;
         proxy_send_timeout    30s;
     }
-}
 
+    location / {
+        proxy_pass http://127.0.0.1:11580;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    60s;
+        proxy_send_timeout    30s;
+    }
+}

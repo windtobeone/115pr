@@ -2,13 +2,14 @@
 """
 115 VPS 云端直推离线下载服务 — 独立端到端自动化验证套件
 
-覆盖 docs/architecture.md 中的 6 项核心用例 (VR-01 ~ VR-06)：
+覆盖 docs/architecture.md 中的 7 项核心用例 (VR-01 ~ VR-07)：
 - VR-01: /health 与 X-Relay-Token 401 安全防线
 - VR-02: 离线排队持久化与服务重启恢复 (queue_state.json)
 - VR-03: worker_relay 兼容模式租约超时防丢单验证
 - VR-04: VPS direct_115 完整闭环（tv 独立席位扫码 -> 代理二维码 -> Cookie 持久化 -> 目录浏览与默认目录 -> 云端直推与 task_lists 融合 -> 911 零重试熔断与手动解除）
 - VR-05: U115_ADMIN_AUTH=1 公网门禁零密钥泄露与真实 Headless Chrome CDP 解锁交互
 - VR-06: app/watch_tasks.py --once 环境变量/配置终端进度输出验证
+- VR-07: 防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证
 """
 
 import base64
@@ -18,6 +19,7 @@ import os
 import shutil
 import socket
 import socketserver
+import stat
 import struct
 import subprocess
 import sys
@@ -42,6 +44,11 @@ def find_browser():
     if env_path and os.path.exists(env_path):
         return env_path
     candidates = [
+        "/usr/bin/chromium-browser",
+        "/usr/bin/chromium",
+        "/snap/bin/chromium",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -50,6 +57,10 @@ def find_browser():
     for path in candidates:
         if os.path.exists(path):
             return path
+    for cmd in ("chromium-browser", "chromium", "google-chrome", "msedge"):
+        found = shutil.which(cmd)
+        if found:
+            return found
     return None
 
 
@@ -284,6 +295,7 @@ def run_vps_direct_e2e():
         "last_add_form": None,
         "last_cookie": "",
         "task_lists_hits": 0,
+        "files_hits": 0,
     }
 
     class MockVps115Handler(http.server.BaseHTTPRequestHandler):
@@ -340,6 +352,7 @@ def run_vps_direct_e2e():
                 return
 
             if parsed.path == "/files":
+                mock_state["files_hits"] += 1
                 cid = (qs.get("cid") or ["0"])[0]
                 if cid == "0":
                     self._send(200, json.dumps({
@@ -540,18 +553,21 @@ def run_vps_direct_e2e():
             assert browser_path, "Chrome/Edge not found"
             chrome_profile = os.path.join(tmp_dir, "chrome_vr05")
             os.makedirs(chrome_profile, exist_ok=True)
+            chrome_cmd = [
+                browser_path,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={chrome_profile}",
+            ]
+            if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+                chrome_cmd.append("--no-sandbox")
+            chrome_cmd.append(f"{vps_url}/ui")
             proc = subprocess.Popen(
-                [
-                    browser_path,
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-extensions",
-                    "--remote-debugging-port=0",
-                    f"--user-data-dir={chrome_profile}",
-                    f"{vps_url}/ui",
-                ],
+                chrome_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -668,6 +684,62 @@ def run_vps_direct_e2e():
             assert "VPSDirectMovie.mkv" in out and "1588" in out, f"unexpected watch_tasks output:\n{out}"
 
         run_case("VR-06", "app/watch_tasks.py 读取环境变量自动输出 VPS 云端进度终端", tc_vr06)
+
+        def tc_vr07():
+            # 1. 状态文件与队列文件权限应收敛至 0600
+            if os.name == "posix":
+                assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
+                assert stat.S_IMODE(os.stat(queue_file).st_mode) == 0o600
+
+            # 2. 目录浏览 30s 短期缓存验证
+            hits_before = mock_state["files_hits"]
+            c_d1, d1 = http_json(f"{vps_url}/api/v1/115/dirs?cid=0", headers={"X-Relay-Token": TEST_TOKEN})
+            c_d2, d2 = http_json(f"{vps_url}/api/v1/115/dirs?cid=0", headers={"X-Relay-Token": TEST_TOKEN})
+            assert c_d1 == 200 and c_d2 == 200 and d1 == d2
+            assert mock_state["files_hits"] == hits_before + 1
+
+            # 3. 连续鉴权失败 10 次触发 429 锁定且不误伤其他 IP
+            bad_headers = {"X-Relay-Token": "wrong-brute-token", "X-Real-IP": "203.0.113.77"}
+            for idx in range(9):
+                c_bad, _ = http_json(f"{vps_url}/api/v1/stats", headers=bad_headers)
+                assert c_bad == 401, f"expected 401 on attempt {idx + 1}, got {c_bad}"
+            c_10, res_10 = http_json(f"{vps_url}/api/v1/stats", headers=bad_headers)
+            assert c_10 == 429 and res_10.get("error") == "rate_limited", f"got {c_10} {res_10}"
+
+            # 被锁定 IP 即便立刻携带正确 Token 仍拦截为 429
+            c_locked_ok, _ = http_json(
+                f"{vps_url}/api/v1/stats",
+                headers={"X-Relay-Token": TEST_TOKEN, "X-Real-IP": "203.0.113.77"},
+            )
+            assert c_locked_ok == 429
+
+            # 其他独立 IP 正常通行
+            c_other, _ = http_json(
+                f"{vps_url}/api/v1/stats",
+                headers={"X-Relay-Token": TEST_TOKEN, "X-Real-IP": "203.0.113.88"},
+            )
+            assert c_other == 200
+
+            # 成功后清零失败计数
+            for _ in range(2):
+                c_b2, _ = http_json(
+                    f"{vps_url}/api/v1/stats",
+                    headers={"X-Relay-Token": "bad", "X-Real-IP": "203.0.113.99"},
+                )
+                assert c_b2 == 401
+            c_ok_reset, _ = http_json(
+                f"{vps_url}/api/v1/stats",
+                headers={"X-Relay-Token": TEST_TOKEN, "X-Real-IP": "203.0.113.99"},
+            )
+            assert c_ok_reset == 200
+            for _ in range(9):
+                c_b3, _ = http_json(
+                    f"{vps_url}/api/v1/stats",
+                    headers={"X-Relay-Token": "bad", "X-Real-IP": "203.0.113.99"},
+                )
+                assert c_b3 == 401
+
+        run_case("VR-07", "防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证", tc_vr07)
     finally:
         vps_srv.shutdown()
         vps_srv.server_close()

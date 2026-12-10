@@ -19,4 +19,5 @@ services:
       U115_DATA_DIR: "/app/data"
       U115_EXEC_MODE: "direct_115"
       U115_ADMIN_AUTH: "1"
+      U115_CORS_ORIGIN: "${U115_CORS_ORIGIN:-*}"
       U115_RELAY_TOKEN: "${U115_RELAY_TOKEN:?Please set U115_RELAY_TOKEN in .env}"
