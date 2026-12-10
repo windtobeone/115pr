@@ -1,0 +1,7 @@
+{
+  "host": "127.0.0.1",
+  "port": 11580,
+  "token": "u115-local-relay-token",
+  "leaseSeconds": 30,
+  "execMode": "direct_115"
+}

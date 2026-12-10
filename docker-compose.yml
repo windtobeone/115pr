@@ -1,0 +1,22 @@
+services:
+  u115-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: u115-vps-relay:2.0.0
+    container_name: u115-relay
+    restart: unless-stopped
+    ports:
+      # 仅向宿主机回环网卡暴露，由宿主机原生 Nginx (10.0.1.146:443) 反代接入公网
+      - "127.0.0.1:11580:11580"
+    volumes:
+      # 持久化 queue_state.json 与 u115_vps_state.json (含独立席位 Cookie 与默认目录)
+      - ./data:/app/data
+    environment:
+      U115_IN_DOCKER: "1"
+      U115_RELAY_HOST: "0.0.0.0"
+      U115_RELAY_PORT: "11580"
+      U115_DATA_DIR: "/app/data"
+      U115_EXEC_MODE: "direct_115"
+      U115_ADMIN_AUTH: "1"
+      U115_RELAY_TOKEN: "${U115_RELAY_TOKEN:?Please set U115_RELAY_TOKEN in .env}"

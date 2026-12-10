@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.env
+data/
+app/queue_state.json
+app/queue_state.json.tmp
+app/u115_vps_state.json
+app/u115_vps_state.json.tmp
+app/relay.pid

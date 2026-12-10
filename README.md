@@ -1,0 +1,42 @@
+# 115 VPS 云端直推离线下载服务 (`u115-vps-relay`)
+
+轻量级、零第三方依赖的 Python 3.12 Docker 服务：直接部署在 ARM64 / AMD64 VPS 上，结合独立终端席位扫码授权（如 `tv` 电视端，与桌面客户端零互踢），在公网安全提供 115 磁力/电驴离线提交、默认目录配置与实时进度监控看板（`https://115.kimwingo.kdns.fr`）。
+
+可配合独立油猴脚本项目 [115-magnet-offline.user.js](file:///d:/development/monkey/src/115-magnet-offline.user.js) (`v1.2.0`) 在任意电脑浏览器资源站一键推送，也可直接通过 `/ui` 看板或 API 使用。
+
+## 架构文档
+
+详见 [docs/architecture.md](docs/architecture.md)。
+
+## VPS 快速部署步骤（ARM64 / AMD64 Docker + 原生 Nginx）
+
+1. **配置强随机 Token**：
+   ```bash
+   cp .env.example .env
+   # 生成随机密钥示例: openssl rand -hex 24
+   vim .env
+   ```
+2. **构建并启动容器**（仅对宿主机暴露 `127.0.0.1:11580`，数据落盘 `./data`）：
+   ```bash
+   docker compose up -d --build
+   ```
+3. **配置宿主机原生 Nginx**（已绑定 `10.0.1.146:80/443`，避开 `10.0.0.251:443` 端口占用并复用 `*.kimwingo.kdns.fr` 证书）：
+   ```bash
+   sudo cp nginx/115.kimwingo.kdns.fr.conf.example /etc/nginx/conf.d/115.kimwingo.kdns.fr.conf
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+4. **扫码授权与目录设置**：
+   - 打开 `https://115.kimwingo.kdns.fr/ui`；
+   - 在登录门禁输入 `.env` 中的 `U115_RELAY_TOKEN`；
+   - 点击 **`📱 扫码授权 (tv)`** 用手机 115 App 扫码确认；
+   - 点击 **`📁 默认目录`** 选择默认离线保存目录。
+5. **（可选）容器内终端实时查看队列进度**：
+   ```bash
+   docker exec -it u115-relay python /app/watch_tasks.py --once
+   ```
+
+## 运行本地自动化测试
+
+```powershell
+python tests/test_vps_e2e.py
+```

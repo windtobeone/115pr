@@ -1,0 +1,40 @@
+# 宿主机原生 Nginx 站点配置示例：/etc/nginx/conf.d/115.kimwingo.kdns.fr.conf
+#
+# 关键避坑约束（匹配当前 VPS 双网卡结构）：
+# - enp0s6 (10.0.0.251:443) 已被 xray-linux-arm64 占用，严禁写成 listen 443 通配！
+# - enp1s0 (10.0.1.146) 对应公网 161.153.100.87，专门由宿主机 Nginx 承接 80/443！
+# - 复用宿主机现有 acme.sh 签发的 *.kimwingo.kdns.fr 通配符证书。
+
+server {
+    listen 10.0.1.146:80;
+    server_name 115.kimwingo.kdns.fr;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 10.0.1.146:443 ssl http2;
+    server_name 115.kimwingo.kdns.fr;
+
+    ssl_certificate     /root/cert/kimwingo.kdns.fr/fullchain.pem;
+    ssl_certificate_key /root/cert/kimwingo.kdns.fr/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_timeout 10m;
+    ssl_session_cache   shared:SSL:10m;
+
+    client_max_body_size 4m;
+
+    location / {
+        proxy_pass http://127.0.0.1:11580;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 适配创建任务长等待回执（最多 waitMs=15s）与长轮询
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    60s;
+        proxy_send_timeout    30s;
+    }
+}
+
