@@ -692,18 +692,23 @@ class Direct115Engine:
         elif merged_cookies.get("UID"):
             uid_val = str(merged_cookies["UID"]).split("_", 1)[0]
 
+        self._apply_login_cookies(slot, merged_cookies, uid_val=uid_val, qr_uid=u)
+        return {"ok": True, "status": 2, "loggedIn": True, "statusInfo": self.get_status()}
+
+    def _apply_login_cookies(self, slot, merged_cookies, uid_val="", qr_uid=None):
         with self.lock:
             self.state["appSlot"] = slot
-            self.state["cookies"] = merged_cookies
+            self.state["cookies"] = dict(merged_cookies)
             if uid_val:
                 self.state["uid"] = uid_val
             self.state["haltedReason"] = ""
             self.state["haltedMessage"] = ""
             self.state["haltedAt"] = 0
             self.state["lastLoginAt"] = now_ms()
-            self._cached_space = {"uid": uid_val, "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
+            self._cached_space = {"uid": uid_val or self.state.get("uid") or "", "sign": "", "time": "", "fetchedAt": 0, "spaceSize": ""}
             self._dir_cache.clear()
-            self.qr_sessions.pop(u, None)
+            if qr_uid:
+                self.qr_sessions.pop(qr_uid, None)
             self._persist_locked()
             self.wake_cond.notify_all()
 
@@ -712,7 +717,56 @@ class Direct115Engine:
                 self.store.force_sync_requested = True
                 self.store.worker_cond.notify_all()
 
-        return {"ok": True, "status": 2, "loggedIn": True, "statusInfo": self.get_status()}
+    @staticmethod
+    def _parse_cookie_payload(cookies=None, cookie_string=""):
+        parsed = {}
+        if isinstance(cookies, dict):
+            for k, v in cookies.items():
+                ks = str(k or "").strip()
+                vs = str(v or "").strip()
+                if ks and vs:
+                    parsed[ks] = vs
+        raw_str = str(cookie_string or "").strip()
+        if raw_str:
+            if raw_str.lower().startswith("cookie:"):
+                raw_str = raw_str.split(":", 1)[1].strip()
+            if raw_str.startswith("{"):
+                try:
+                    obj = json.loads(raw_str)
+                    if isinstance(obj, dict):
+                        for k, v in obj.items():
+                            ks = str(k or "").strip()
+                            vs = str(v or "").strip()
+                            if ks and vs:
+                                parsed[ks] = vs
+                        return parsed
+                except Exception:
+                    pass
+            for part in raw_str.split(";"):
+                seg = part.strip()
+                if "=" not in seg:
+                    continue
+                ck, cv = seg.split("=", 1)
+                ck = ck.strip()
+                cv = cv.strip()
+                if ck and cv:
+                    parsed[ck] = cv
+        return parsed
+
+    def import_cookies(self, cookies=None, cookie_string="", app_slot="tv", uid=""):
+        slot = str(app_slot or "tv").strip().lower()
+        if slot not in ALLOWED_APP_SLOTS:
+            slot = "tv"
+        merged = self._parse_cookie_payload(cookies=cookies, cookie_string=cookie_string)
+        if not merged.get("UID") or not (merged.get("CID") or merged.get("SEID")):
+            return {
+                "ok": False,
+                "error": "invalid_cookies",
+                "message": "Cookie 必须包含有效的 UID 以及 CID / SEID",
+            }
+        uid_val = str(uid or "").strip() or str(merged["UID"]).split("_", 1)[0]
+        self._apply_login_cookies(slot, merged, uid_val=uid_val)
+        return {"ok": True, "loggedIn": True, "statusInfo": self.get_status()}
 
     def _inspect_115_auth_or_911(self, payload):
         if not isinstance(payload, dict):
@@ -1886,6 +1940,19 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
 
             if path == "/api/v1/dashboard/refresh":
                 self._send_json(200, store.request_cloud_refresh())
+                return
+
+            if path == "/api/v1/115/import_cookies":
+                if direct115 is None:
+                    self._send_json(400, {"ok": False, "error": "not_direct_mode"})
+                    return
+                res = direct115.import_cookies(
+                    cookies=body.get("cookies"),
+                    cookie_string=body.get("cookieString", ""),
+                    app_slot=body.get("appSlot", "tv"),
+                    uid=body.get("uid", ""),
+                )
+                self._send_json(200 if res.get("ok") else 400, res)
                 return
 
             if path == "/api/v1/115/logout":

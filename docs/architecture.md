@@ -20,7 +20,7 @@ flowchart LR
 
 ### 核心特性
 1. **默认云端直推（`U115_EXEC_MODE=direct_115`）**：容器内 `Direct115Engine` 串行消费 `queued` 任务队列，利用持久化独立终端 Cookie 直接提交 `/?ct=offline&ac=space` 与 `/web/lixian/?ct=lixian&ac=add_task_url(s)`。同时向后兼容 `worker_relay` 模式供特殊调试。
-2. **独立席位扫码零互踢**：默认使用 `tv`（电视端）独立名额，支持 `wechatmini`、`alipaymini`、`android`、`linux`、`web`，与桌面端 115 官方浏览器 / Chrome 网页端零互踢共存。
+2. **独立席位扫码零互踢（支持本地辅助取码导入）**：默认使用 `tv`（电视端）独立名额，支持 `wechatmini`、`alipaymini`、`android`、`linux`、`web`，与桌面端 115 官方浏览器 / Chrome 网页端零互踢共存。当 VPS 出口被 `qrcodeapi.115.com` / `webapi.115.com` 高防拦截时，可通过 `tools/local_tv_login.py` 在本地家宽获取 `tv` 独立席位 Cookie 并经 `POST /api/v1/115/import_cookies` 推送至服务端，或在 `/ui` 手动导入 Cookie 与手动填入默认保存目录 `wpPathId`。
 3. **严格 911 / 99 零重试熔断**：只要任何 115 接口返回 `errcode=911` 或 `99`（或发生 HTML 登录跳转），立即进入熔断停机状态（`haltedReason` 落盘持久化），拒绝继续触发任何 115 写请求或自动重试，直到用户重新扫码或显式调用 `/api/v1/115/reset_halt`。
 4. **闲置零请求与节流保护**：写操作严格串行且间隔 `>= 1.5s`；仅在 `/ui` 活跃查看或存在提交/活跃下载窗口内按 `>= 20s` 节流同步 `task_lists`，空闲状态 0 请求；目录浏览 `GET /api/v1/115/dirs` 具备 `30s` 短期内存缓存，避免 `/ui` 连续点选重复触发上游请求。
 5. **公网反代安全防线（`U115_ADMIN_AUTH=1`）**：
@@ -46,11 +46,13 @@ u115-vps-relay/
 │   └── u115_limits.conf.example           # /etc/nginx/conf.d/u115_limits.conf 限流区配置
 ├── app/
 │   ├── u115_relay_server.py      # 核心 HTTP 服务 + Direct115Engine + RelayStore + AuthRateLimiter
-│   ├── dashboard_ui.py           # 零依赖 Web UI 控制台（门禁 + 扫码 + 目录选择器 + 熔断提示）
+│   ├── dashboard_ui.py           # 零依赖 Web UI 控制台（门禁 + 扫码/Cookie导入 + 目录选择器/手填CID + 熔断提示）
 │   ├── watch_tasks.py            # 终端进度监控 CLI 工具
 │   └── relay_config.json         # 默认非敏感配置模板
+├── tools/
+│   └── local_tv_login.py         # 零依赖本地家宽一次性 tv 席位扫码推送工具
 └── tests/
-    └── test_vps_e2e.py           # 独立端到端测试套件（VR-01 ~ VR-07）
+    └── test_vps_e2e.py           # 独立端到端测试套件（VR-01 ~ VR-08）
 ```
 
 ---
@@ -73,6 +75,7 @@ u115-vps-relay/
 | `GET /api/v1/115/qr/start?app=tv` | 是 | 向 `qrcodeapi.115.com` 申请扫码会话并缓存签名 |
 | `GET /api/v1/115/qr/image?uid=...` | 是 | 代理返回官方二维码 PNG 图片流（前端通过 Blob URL 安全展示） |
 | `GET /api/v1/115/qr/poll?uid=...` | 是 | 轮询扫码确认状态；`status=2` 时自动调用 `passportapi` 换取并持久化 Cookie |
+| `POST /api/v1/115/import_cookies` | 是 | 导入独立席位 Cookie `{ cookies? \| cookieString?, appSlot?, uid? }`（至少需含 `UID` 与 `CID`/`SEID`），持久化并重置熔断 |
 | `POST /api/v1/115/logout` | 是 | 清除持久化 115 Cookie 与熔断态 |
 | `GET /api/v1/115/dirs?cid=0` | 是 | 调用 `webapi.115.com/files` 列出目录树供选择默认云下载位置（同 `cid` 内存缓存 `30s`） |
 | `POST /api/v1/115/default_dir` | 是 | 持久化默认离线目录 `{ wpPathId, wpPathName }` |
@@ -108,3 +111,4 @@ u115-vps-relay/
 - **VR-05**：`admin_auth=1` 公网安全门禁 — `/ui` 零密钥泄露检查 + 真实 Headless Chrome + CDP 交互验证错误密钥拦截与正确密钥解锁仪表盘
 - **VR-06**：CMD 实时终端 `app/watch_tasks.py --once` 读取环境变量/配置输出进度状态验证
 - **VR-07**：公网安全加固验证 — 连续 `10` 次无效 Token 触发 `429 rate_limited` 锁定且独立来源 IP 不受影响、成功请求重置计数、状态文件 `0600` 权限收敛，以及 `list_dirs` `30s` 缓存命中验证
+- **VR-08**：本地 `tv` 取码导入闭环验证 — `POST /api/v1/115/import_cookies` 校验与 `tools/local_tv_login.py` 本地扫码换取 `tv` Cookie 推送至 VPS 后直推成功

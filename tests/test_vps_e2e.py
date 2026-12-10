@@ -2,7 +2,7 @@
 """
 115 VPS 云端直推离线下载服务 — 独立端到端自动化验证套件
 
-覆盖 docs/architecture.md 中的 7 项核心用例 (VR-01 ~ VR-07)：
+覆盖 docs/architecture.md 中的 8 项核心用例 (VR-01 ~ VR-08)：
 - VR-01: /health 与 X-Relay-Token 401 安全防线
 - VR-02: 离线排队持久化与服务重启恢复 (queue_state.json)
 - VR-03: worker_relay 兼容模式租约超时防丢单验证
@@ -10,6 +10,7 @@
 - VR-05: U115_ADMIN_AUTH=1 公网门禁零密钥泄露与真实 Headless Chrome CDP 解锁交互
 - VR-06: app/watch_tasks.py --once 环境变量/配置终端进度输出验证
 - VR-07: 防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证
+- VR-08: 本地 tv 取码导入闭环（import_cookies 校验 + tools/local_tv_login.py 推送后直推成功）
 """
 
 import base64
@@ -740,6 +741,82 @@ def run_vps_direct_e2e():
                 assert c_b3 == 401
 
         run_case("VR-07", "防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证", tc_vr07)
+
+        def tc_vr08():
+            # 1. 空或无效 Cookie 导入应返回 400
+            c_bad, res_bad = http_json(
+                f"{vps_url}/api/v1/115/import_cookies",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={"cookieString": "FOO=bar", "appSlot": "tv"},
+            )
+            assert c_bad == 400 and res_bad.get("error") == "invalid_cookies"
+
+            # 2. 登出后通过 cookieString 导入 tv 席位 Cookie 并直推任务成功
+            c_lo, _ = http_json(f"{vps_url}/api/v1/115/logout", method="POST", headers={"X-Relay-Token": TEST_TOKEN}, body={})
+            assert c_lo == 200
+            c_imp, res_imp = http_json(
+                f"{vps_url}/api/v1/115/import_cookies",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={
+                    "cookieString": "Cookie: UID=987654_A1_1; CID=cid_imp; SEID=seid_imp; KID=kid_imp",
+                    "appSlot": "tv",
+                },
+            )
+            assert c_imp == 200 and res_imp["ok"] is True and res_imp["statusInfo"]["appSlot"] == "tv"
+
+            c_tk1, tk1 = http_json(
+                f"{vps_url}/api/v1/tasks",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={"links": ["magnet:?xt=urn:btih:5555555555666666666677777777778888888888"], "waitMs": 6000},
+            )
+            assert c_tk1 == 200 and tk1["task"]["status"] == "done"
+
+            # 3. 再次登出并运行 tools/local_tv_login.py 走完整本地扫码 -> import_cookies -> 直推闭环
+            c_lo2, _ = http_json(f"{vps_url}/api/v1/115/logout", method="POST", headers={"X-Relay-Token": TEST_TOKEN}, body={})
+            assert c_lo2 == 200
+            tool_script = os.path.join(PROJECT_ROOT, "tools", "local_tv_login.py")
+            cp = subprocess.run(
+                [
+                    sys.executable,
+                    tool_script,
+                    "--server",
+                    vps_url,
+                    "--token",
+                    TEST_TOKEN,
+                    "--slot",
+                    "tv",
+                    "--qrcode-base",
+                    mock_base,
+                    "--passport-base",
+                    mock_base,
+                    "--no-open",
+                    "--poll-interval",
+                    "0.05",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            assert cp.returncode == 0, f"local_tv_login failed: rc={cp.returncode}, out={cp.stdout}, err={cp.stderr}"
+            assert "已成功授权并同步至 VPS" in cp.stdout and "席位=tv" in cp.stdout
+
+            c_st, st = http_json(f"{vps_url}/api/v1/115/status", headers={"X-Relay-Token": TEST_TOKEN})
+            assert c_st == 200 and st["loggedIn"] is True and st["appSlot"] == "tv"
+
+            c_tk2, tk2 = http_json(
+                f"{vps_url}/api/v1/tasks",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={"links": ["magnet:?xt=urn:btih:6666666666777777777788888888889999999999"], "waitMs": 6000},
+            )
+            assert c_tk2 == 200 and tk2["task"]["status"] == "done"
+
+        run_case("VR-08", "本地 tv 取码导入闭环 (import_cookies + tools/local_tv_login.py)", tc_vr08)
     finally:
         vps_srv.shutdown()
         vps_srv.server_close()

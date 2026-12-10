@@ -30,8 +30,8 @@
 4. **扫码授权与目录设置**：
    - 打开 `https://115.kimwingo.kdns.fr/ui`；
    - 在登录门禁输入 `.env` 中的 `U115_RELAY_TOKEN`；
-   - 点击 **`📱 扫码授权 (tv)`** 用手机 115 App 扫码确认；
-   - 点击 **`📁 默认目录`** 选择默认离线保存目录。
+   - 点击 **`📱 扫码授权 (tv)`** 用手机 115 App 扫码确认；若 VPS 出口被 `qrcodeapi.115.com` 高防拦截，可在本地家宽电脑运行 `python3 tools/local_tv_login.py --server https://115.kimwingo.kdns.fr` 扫码并自动将 `tv` 席位 Cookie 推送至 VPS（或在弹窗内手动粘贴导入 Cookie）；
+   - 点击 **`📁 默认目录`** 选择默认离线保存目录（若 `webapi.115.com` 不可达，可在弹窗底部直接输入目标文件夹 `CID` 保存）。
 5. **（可选）容器内终端实时查看队列进度**：
    ```bash
    docker exec -it u115-relay python /app/watch_tasks.py --once

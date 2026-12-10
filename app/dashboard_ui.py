@@ -279,6 +279,15 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         <img id="qr-img" class="qr-img hidden" alt="115扫码二维码" />
         <div id="qr-status" style="font-size:13px;color:#cbd5e1;text-align:center;">点击「刷新二维码」开始扫码授权</div>
       </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="font-size:12px;font-weight:600;color:#cbd5e1;margin-bottom:6px;">方式二：本地取码 / 手动导入独立席位 Cookie</div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.5;">当 VPS 无法直连 115 扫码接口时，可在本地电脑运行 <code>python3 tools/local_tv_login.py</code> 自动获取 <code>tv</code> 席位推送至此，或粘贴 Cookie / JSON：</div>
+        <textarea id="cookie-import-input" class="input-box" rows="3" style="width:100%;font-family:monospace;font-size:12px;resize:vertical;" placeholder="UID=...; CID=...; SEID=...; KID=... 或 JSON"></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+          <span id="cookie-import-status" style="font-size:12px;color:var(--muted);"></span>
+          <button class="btn primary" id="cookie-import-btn">导入 Cookie 授权</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -296,6 +305,15 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <span id="dir-current-label" style="font-size:12px;color:var(--muted);">当前路径: 根目录 (0)</span>
         <button class="btn primary" id="dir-save-btn">设当前目录为默认</button>
+      </div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">若在线目录受高防拦截无法加载，可手动输入 115 网页版地址栏的 <code>cid</code>（根目录为 0）：</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="dir-manual-cid" class="input-box" style="width:130px;font-size:12px;" placeholder="目录 CID (如 0)" />
+          <input type="text" id="dir-manual-name" class="input-box" style="flex:1;min-width:120px;font-size:12px;" placeholder="显示名称 (可选)" />
+          <button class="btn" id="dir-manual-save-btn">保存手动目录</button>
+        </div>
+        <div id="dir-manual-status" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
       </div>
     </div>
   </div>
@@ -632,6 +650,47 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById('qr-modal').classList.add('hidden');
       });
 
+      document.getElementById('cookie-import-btn').addEventListener('click', async function() {
+        var btn = document.getElementById('cookie-import-btn');
+        var raw = (document.getElementById('cookie-import-input').value || '').trim();
+        var statusEl = document.getElementById('cookie-import-status');
+        var slot = document.getElementById('qr-slot').value || 'tv';
+        if (!raw) {
+          statusEl.textContent = '⚠️ 请先粘贴 Cookie 或 JSON';
+          statusEl.style.color = '#fca5a5';
+          return;
+        }
+        btn.disabled = true;
+        statusEl.textContent = '⏳ 正在导入...';
+        statusEl.style.color = '#94a3b8';
+        try {
+          var res = await apiFetch('/api/v1/115/import_cookies', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cookieString: raw, appSlot: slot })
+          });
+          var data = await res.json();
+          if (!res.ok || !data.ok) {
+            statusEl.textContent = '❌ ' + (data.message || '导入失败');
+            statusEl.style.color = '#fca5a5';
+            return;
+          }
+          stopQrPolling();
+          statusEl.textContent = '✅ 导入成功 (' + ((data.statusInfo && data.statusInfo.appSlot) || slot) + ')';
+          statusEl.style.color = '#4ade80';
+          document.getElementById('cookie-import-input').value = '';
+          setTimeout(function() {
+            document.getElementById('qr-modal').classList.add('hidden');
+            fetchDashboard();
+          }, 500);
+        } catch (err) {
+          statusEl.textContent = '❌ 请求异常: ' + err;
+          statusEl.style.color = '#fca5a5';
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
       // 115 目录选择逻辑
       async function loadDirs(cid, fallbackName) {
         var box = document.getElementById('dir-list');
@@ -700,6 +759,41 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           });
           document.getElementById('dir-modal').classList.add('hidden');
           fetchDashboard();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('dir-manual-save-btn').addEventListener('click', async function() {
+        var btn = document.getElementById('dir-manual-save-btn');
+        var cid = (document.getElementById('dir-manual-cid').value || '').trim();
+        var name = (document.getElementById('dir-manual-name').value || '').trim();
+        var st = document.getElementById('dir-manual-status');
+        if (!cid) {
+          st.textContent = '⚠️ 请输入目录 CID（如 0 或数字 ID）';
+          st.style.color = '#fca5a5';
+          return;
+        }
+        btn.disabled = true;
+        try {
+          var res = await apiFetch('/api/v1/115/default_dir', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ wpPathId: cid, wpPathName: name || ('CID:' + cid) })
+          });
+          var data = await res.json();
+          if (!res.ok || !data.ok) {
+            st.textContent = '❌ ' + (data.message || '保存失败');
+            st.style.color = '#fca5a5';
+            return;
+          }
+          st.textContent = '✅ 已保存默认目录';
+          st.style.color = '#4ade80';
+          document.getElementById('dir-modal').classList.add('hidden');
+          fetchDashboard();
+        } catch (err) {
+          st.textContent = '❌ 请求异常: ' + err;
+          st.style.color = '#fca5a5';
         } finally {
           btn.disabled = false;
         }

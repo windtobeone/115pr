@@ -1,3 +1,4 @@
 # u115-vps-relay 网关层限流区配置：/etc/nginx/conf.d/u115_limits.conf
 # 限制单 IP 对 /api/v1/* 的平均请求速率为 60 次/分钟（1r/s），配合 burst=20 nodelay 兼顾正常轮询与扫码并阻断暴力爆破
 limit_req_zone $binary_remote_addr zone=u115_api:10m rate=60r/m;
+
