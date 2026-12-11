@@ -193,7 +193,7 @@ def normalize_cloud_task(raw):
 
     fail_reason = ""
     # 统一多阶段归一化: done / failed / downloading / waiting
-    if status_int == 2 or display_status in ("done", "complete", "completed", "success") or percent >= 100.0:
+    if status_int == 2 or display_status in ("done", "complete", "completed", "success", "finished") or percent >= 100.0:
         stage = "done"
         percent = 100.0
         if not status_text:
@@ -205,24 +205,28 @@ def normalize_cloud_task(raw):
         fail_reason = infer_cloud_fail_reason(raw, size, percent, status_text)
     elif status_int == 1 and (display_status == "downloading" or rate > 0 or percent > 0):
         stage = "downloading"
-        if not status_text or status_text == "等待中":
+        if not status_text or status_text in ("等待中", "下载成功", "已完成"):
             status_text = "下载中"
     else:
         stage = "waiting"
-        if not status_text:
-            status_text = "等待中"
+        if not status_text or status_text in ("下载成功", "已完成"):
+            status_text = "分配资源中"
 
     file_id = str(raw.get("file_id") or "").strip()
     wp_path_id = str(raw.get("wp_path_id") or "").strip()
     dir_cid = wp_path_id if wp_path_id and wp_path_id != "0" else (file_id if file_id and file_id != "0" else "")
     open_dir_url = f"https://115.com/?cid={dir_cid}&offset=0&mode=wangpan" if dir_cid else ""
 
-    last_update_raw = raw.get("last_update") or raw.get("add_time") or 0
-    try:
-        lu_num = int(float(last_update_raw))
-        updated_ms = lu_num * 1000 if 0 < lu_num < 10_000_000_000 else lu_num
-    except Exception:
-        updated_ms = now_ms()
+    def _to_ms(val):
+        try:
+            num = int(float(val or 0))
+            if num <= 0:
+                return 0
+            return num * 1000 if num < 10_000_000_000 else num
+        except Exception:
+            return 0
+
+    updated_ms = max(_to_ms(raw.get("last_update")), _to_ms(raw.get("add_time"))) or now_ms()
 
     actions = raw.get("available_actions") if isinstance(raw.get("available_actions"), list) else []
 

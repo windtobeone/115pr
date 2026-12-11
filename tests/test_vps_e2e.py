@@ -12,6 +12,7 @@
 - VR-07: 防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证
 - VR-08: 本地 tv 取码导入闭环（import_cookies 校验 + tools/local_tv_login.py 推送后直推成功）
 - VR-09: Direct115Worker 瞬时网络异常防崩与 direct_115 模式外部 worker/poll 抢单隔离验证
+- VR-10: 云端状态与时间戳归一化验证（finished 归入 done、中间态不误显下载成功、updatedAt 取 max(add_time, last_update)）
 """
 
 import base64
@@ -906,6 +907,36 @@ def run_vps_direct_e2e():
             assert tkb["task"]["result"]["successCount"] == 1 and tkb["task"]["result"]["existsCount"] == 1 and tkb["task"]["result"]["failedCount"] == 0
 
         run_case("VR-09", "Direct115Worker 异常防崩与 direct_115 模式外部 Worker 隔离验证", tc_vr09)
+
+        def tc_vr10():
+            # 1. display_status="finished" 即便在 percentDone=0 的瞬态下也归入 done (100%)
+            n_fin = relay_mod.normalize_cloud_task({
+                "info_hash": "a" * 40,
+                "name": "FinishedTransient",
+                "status": 1,
+                "display_status": "finished",
+                "status_text": "下载成功",
+                "percentDone": 0,
+                "add_time": 1796950200,
+                "last_update": 1752431991,
+            })
+            assert n_fin["stage"] == "done" and n_fin["percent"] == 100.0
+            assert n_fin["updatedAt"] == 1796950200 * 1000
+
+            # 2. 分配资源中间态 (status=0, percent=0) 即使 115 带了误导性文案也不应出现 waiting+下载成功
+            n_wait = relay_mod.normalize_cloud_task({
+                "info_hash": "b" * 40,
+                "name": "AllocatingTask",
+                "status": 0,
+                "display_status": "waiting",
+                "status_text": "下载成功",
+                "percentDone": 0,
+                "add_time": 1796950200,
+                "last_update": 0,
+            })
+            assert n_wait["stage"] == "waiting" and n_wait["statusText"] == "分配资源中"
+
+        run_case("VR-10", "云端状态与时间戳归一化 (finished/中间态/add_time)", tc_vr10)
     finally:
         vps_srv.shutdown()
         vps_srv.server_close()

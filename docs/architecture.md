@@ -68,7 +68,7 @@ u115-vps-relay/
 | `POST /api/v1/tasks` | 是 | 提交任务 `{ links[], sourceUrl?, sourceTitle?, wpPathId?, waitMs? }`，同步等待回执（最多 15s）；返回对齐油猴脚本的 `result.code`（`success` / `exists` / `partial` / `need_verify_911` / `need_login` / `error`）及 `successCount`、`existsCount`、`failedCount` |
 | `GET /api/v1/tasks/{id}` | 是 | 查询单条任务详情 |
 | `POST /api/v1/tasks/{id}/retry` | 是 | 重新排队执行失败任务 |
-| `GET /api/v1/dashboard` | 是 | 返回统计、`pushedTasks`、`cloudTasks` 及 `vps` 状态，并唤醒 20s 活跃看版状态 |
+| `GET /api/v1/dashboard` | 是 | 返回统计、`pushedTasks`、`cloudTasks` 及 `vps` 状态，并唤醒 20s 活跃看版状态；`normalize_cloud_task` 支持 `display_status="finished"` 归入 `done`，防止秒传交接中间态出现 `⏳ 下载成功`，`updatedAt` 取 `max(add_time, last_update)` |
 | `POST /api/v1/dashboard/refresh` | 是 | 手动触发一次云端 `task_lists` 同步（节流 `>= 3s`） |
 | `GET /api/v1/stats` | 是 | 返回队列计数与最近 20 条记录 |
 | `GET /api/v1/115/status` | 是 | 返回当前独立席位授权状态、线程存活 `workerAlive`、脱敏 `uid`、默认目录与 `haltedReason` |
@@ -113,3 +113,4 @@ u115-vps-relay/
 - **VR-07**：公网安全加固验证 — 连续 `10` 次无效 Token 触发 `429 rate_limited` 锁定且独立来源 IP 不受影响、成功请求重置计数、状态文件 `0600` 权限收敛，以及 `list_dirs` `30s` 缓存命中验证
 - **VR-08**：本地 `tv` 取码导入闭环验证 — `POST /api/v1/115/import_cookies` 校验与 `tools/local_tv_login.py` 本地扫码换取 `tv` Cookie 推送至 VPS 后直推成功
 - **VR-09**：线程防崩与模式隔离验证 — `115.com/?ct=offline&ac=space` 瞬时超时不导致 `Direct115Worker` 线程退出（后续任务恢复正常直推），且 `direct_115` 模式下 `/api/v1/worker/poll` 不会向外部浏览器 Worker 派发任务
+- **VR-10**：云端状态与时间戳归一化验证 — `display_status="finished"` 归入 `done (100%)`、中间交接态不出现 `⏳ 下载成功`，且 `updatedAt` 取 `max(add_time, last_update)`
