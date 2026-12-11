@@ -417,6 +417,19 @@ def run_vps_direct_e2e():
                         }))
                     return
 
+                if ac == "add_task_urls":
+                    items = []
+                    idx = 0
+                    while f"url[{idx}]" in form:
+                        u = form[f"url[{idx}]"]
+                        if "10008" in u:
+                            items.append({"state": False, "errcode": 10008, "error_msg": "任务已存在"})
+                        else:
+                            items.append({"state": True, "name": f"Batch_{idx}", "info_hash": f"{idx:040x}"})
+                        idx += 1
+                    self._send(200, json.dumps({"state": True, "result": items}))
+                    return
+
                 if ac == "task_lists":
                     mock_state["task_lists_hits"] += 1
                     self._send(200, json.dumps({
@@ -515,6 +528,9 @@ def run_vps_direct_e2e():
                 body={"links": ["magnet:?xt=urn:btih:2222222222333333333344444444445555555555"], "waitMs": 6000},
             )
             assert c_t1 == 200 and t1["task"]["status"] == "done"
+            assert t1["task"]["result"]["code"] == "success"
+            assert t1["task"]["result"]["successCount"] == 1 and t1["task"]["result"]["failedCount"] == 0
+            assert t1["task"]["result"]["items"][0]["status"] == "success"
             assert mock_state["last_add_form"]["wp_path_id"] == "778899"
             assert "UID=987654_A1_1" in mock_state["last_cookie"]
 
@@ -863,7 +879,7 @@ def run_vps_direct_e2e():
             c_st, st = http_json(f"{vps_url}/api/v1/115/status", headers={"X-Relay-Token": TEST_TOKEN})
             assert c_st == 200 and st.get("workerAlive") is True and st.get("haltedReason") == "", f"bad status: {st}"
 
-            # 3. 异常恢复后直推任务仍正常成功
+            # 3. 异常恢复后单条与批量直推任务均正常成功并对齐油猴脚本枚举 code
             c_tk3, tk3 = http_json(
                 f"{vps_url}/api/v1/tasks",
                 method="POST",
@@ -871,6 +887,23 @@ def run_vps_direct_e2e():
                 body={"links": ["magnet:?xt=urn:btih:7777777777888888888899999999990000000000"], "waitMs": 6000},
             )
             assert c_tk3 == 200 and tk3["task"]["status"] == "done", f"task failed: {tk3}"
+            assert tk3["task"]["result"]["code"] == "success" and tk3["task"]["result"]["successCount"] == 1
+
+            c_tkb, tkb = http_json(
+                f"{vps_url}/api/v1/tasks",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={
+                    "links": [
+                        "magnet:?xt=urn:btih:8888888888999999999900000000001111111111",
+                        "magnet:?xt=urn:btih:1000810008100081000810008100081000810008",
+                    ],
+                    "waitMs": 6000,
+                },
+            )
+            assert c_tkb == 200 and tkb["task"]["status"] == "done", f"batch failed: {tkb}"
+            assert tkb["task"]["result"]["code"] == "success"
+            assert tkb["task"]["result"]["successCount"] == 1 and tkb["task"]["result"]["existsCount"] == 1 and tkb["task"]["result"]["failedCount"] == 0
 
         run_case("VR-09", "Direct115Worker 异常防崩与 direct_115 模式外部 Worker 隔离验证", tc_vr09)
     finally:

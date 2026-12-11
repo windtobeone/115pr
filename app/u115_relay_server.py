@@ -850,6 +850,7 @@ class Direct115Engine:
         self._last_write_mono = time.monotonic()
 
     def _submit_task_direct(self, task):
+        links = task.get("links") or []
         if self.is_halted():
             st = self.get_status()
             reason = st["haltedReason"]
@@ -858,7 +859,10 @@ class Direct115Engine:
                 "code": reason,
                 "errcode": 911 if reason == "need_verify_911" else 99,
                 "message": msg,
-                "items": [{"url": u, "status": reason, "message": msg} for u in (task.get("links") or [])],
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": len(links),
+                "items": [{"url": u, "status": reason, "message": msg} for u in links],
             }
 
         space, space_err = self._ensure_offline_space(force=False)
@@ -867,14 +871,23 @@ class Direct115Engine:
                 "code": space_err.get("code", "space_failed"),
                 "errcode": space_err.get("errcode"),
                 "message": space_err.get("message", "115 签名失败"),
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": len(links),
                 "items": [],
             }
 
-        links = task.get("links") or []
         wp_path_id = str(task.get("wpPathId") or "").strip() or self.get_default_wp_path_id() or "0"
         self._pace_write_request()
         if self.stop_event.is_set():
-            return "failed", {"code": "server_stopping", "message": "服务正在停止"}
+            return "failed", {
+                "code": "server_stopping",
+                "message": "服务正在停止",
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": len(links),
+                "items": [],
+            }
 
         headers = {
             "Referer": f"{self.site_base}/?tab=offline&mode=wangpan",
@@ -894,7 +907,14 @@ class Direct115Engine:
             try:
                 res, _ = self._http_json("POST", url, form_data=form, headers=headers, use_cookies=True, timeout=20)
             except Exception as exc:
-                return "failed", {"code": "request_error", "message": f"请求 115 失败: {exc}", "items": []}
+                return "failed", {
+                    "code": "request_error",
+                    "message": f"请求 115 失败: {exc}",
+                    "successCount": 0,
+                    "existsCount": 0,
+                    "failedCount": 1,
+                    "items": [],
+                }
 
             halt = self._inspect_115_auth_or_911(res)
             if halt:
@@ -905,6 +925,9 @@ class Direct115Engine:
                     "code": reason,
                     "errcode": code_num,
                     "message": msg,
+                    "successCount": 0,
+                    "existsCount": 0,
+                    "failedCount": 1,
                     "items": [{"url": links[0], "status": reason, "errcode": code_num, "message": msg}],
                 }
 
@@ -913,27 +936,38 @@ class Direct115Engine:
             if errcode == 10008 or str(errcode) == "10008":
                 return "done", {
                     "code": "exists",
+                    "errcode": 10008,
                     "message": "任务已存在",
                     "wpPathId": wp_path_id,
+                    "successCount": 0,
+                    "existsCount": 1,
+                    "failedCount": 0,
                     "items": [{"url": links[0], "status": "exists", "errcode": 10008, "message": "任务已存在"}],
                 }
             if res.get("state") is True:
                 return "done", {
-                    "code": "ok",
+                    "code": "success",
+                    "errcode": 0,
                     "message": "已成功提交至 115 云下载",
                     "wpPathId": wp_path_id,
+                    "successCount": 1,
+                    "existsCount": 0,
+                    "failedCount": 0,
                     "items": [{
                         "url": links[0],
-                        "status": "ok",
+                        "status": "success",
                         "name": res.get("name") or "",
                         "info_hash": res.get("info_hash") or "",
                         "message": "已提交",
                     }],
                 }
             return "failed", {
-                "code": "115_rejected",
+                "code": "error",
                 "errcode": errcode,
                 "message": err_msg or "115 拒绝提交",
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": 1,
                 "items": [{"url": links[0], "status": "error", "errcode": errcode, "message": err_msg or "115 拒绝提交"}],
             }
 
@@ -952,7 +986,14 @@ class Direct115Engine:
         try:
             res, _ = self._http_json("POST", url, form_data=form, headers=headers, use_cookies=True, timeout=25)
         except Exception as exc:
-            return "failed", {"code": "request_error", "message": f"批量请求 115 失败: {exc}", "items": []}
+            return "failed", {
+                "code": "request_error",
+                "message": f"批量请求 115 失败: {exc}",
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": len(links),
+                "items": [],
+            }
 
         halt = self._inspect_115_auth_or_911(res)
         if halt:
@@ -963,6 +1004,9 @@ class Direct115Engine:
                 "code": reason,
                 "errcode": code_num,
                 "message": msg,
+                "successCount": 0,
+                "existsCount": 0,
+                "failedCount": len(links),
                 "items": [{"url": u, "status": reason, "errcode": code_num, "message": msg} for u in links],
             }
 
@@ -980,6 +1024,9 @@ class Direct115Engine:
                     "code": "need_verify_911",
                     "errcode": 911,
                     "message": "触发 115 911 安全验证，已零重试熔断",
+                    "successCount": ok_count,
+                    "existsCount": exists_count,
+                    "failedCount": len(links) - ok_count - exists_count,
                     "items": items + [{"url": u, "status": "need_verify_911", "errcode": 911, "message": "911风控"} for u in links[idx:]],
                 }
             if str(ec) == "99":
@@ -988,6 +1035,9 @@ class Direct115Engine:
                     "code": "need_login",
                     "errcode": 99,
                     "message": "115 登录已失效，请重新扫码",
+                    "successCount": ok_count,
+                    "existsCount": exists_count,
+                    "failedCount": len(links) - ok_count - exists_count,
                     "items": [],
                 }
             if str(ec) == "10008":
@@ -995,23 +1045,36 @@ class Direct115Engine:
                 items.append({"url": lk, "status": "exists", "errcode": 10008, "message": "任务已存在"})
             elif r.get("state") is True:
                 ok_count += 1
-                items.append({"url": lk, "status": "ok", "name": r.get("name") or "", "info_hash": r.get("info_hash") or "", "message": "已提交"})
+                items.append({"url": lk, "status": "success", "name": r.get("name") or "", "info_hash": r.get("info_hash") or "", "message": "已提交"})
             else:
                 fail_count += 1
                 items.append({"url": lk, "status": "error", "errcode": ec, "message": str(r.get("error_msg") or r.get("error") or "提交失败")})
 
         if res.get("state") is True or ok_count > 0 or exists_count > 0:
             summary_msg = f"批量完成：新增 {ok_count}，已存在 {exists_count}，失败 {fail_count}"
+            if fail_count > 0:
+                summary_code = "partial"
+            elif ok_count > 0 or exists_count == 0:
+                summary_code = "success"
+            else:
+                summary_code = "exists"
             return "done", {
-                "code": "batch_ok" if fail_count == 0 else "partial_ok",
+                "code": summary_code,
+                "errcode": 0,
                 "message": summary_msg,
                 "wpPathId": wp_path_id,
+                "successCount": ok_count,
+                "existsCount": exists_count,
+                "failedCount": fail_count,
                 "items": items,
             }
         return "failed", {
-            "code": "115_rejected",
+            "code": "error",
             "errcode": res.get("errcode"),
             "message": str(res.get("error_msg") or res.get("error") or "115 批量提交失败"),
+            "successCount": 0,
+            "existsCount": 0,
+            "failedCount": len(links),
             "items": items,
         }
 

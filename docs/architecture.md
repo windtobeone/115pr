@@ -65,7 +65,7 @@ u115-vps-relay/
 | :--- | :--- | :--- |
 | `GET /health` | 否 | 服务健康检查，返回 `execMode`、`workerOnline`、`queuedCount` 及 `vps` 登录/熔断脱敏状态 |
 | `GET /ui` | 门禁 | 实时监控与管理控制台（`U115_ADMIN_AUTH=1` 时不注入默认密钥，先渲染 Token 登录锁） |
-| `POST /api/v1/tasks` | 是 | 提交任务 `{ links[], sourceUrl?, sourceTitle?, wpPathId?, waitMs? }`，同步等待回执（最多 15s） |
+| `POST /api/v1/tasks` | 是 | 提交任务 `{ links[], sourceUrl?, sourceTitle?, wpPathId?, waitMs? }`，同步等待回执（最多 15s）；返回对齐油猴脚本的 `result.code`（`success` / `exists` / `partial` / `need_verify_911` / `need_login` / `error`）及 `successCount`、`existsCount`、`failedCount` |
 | `GET /api/v1/tasks/{id}` | 是 | 查询单条任务详情 |
 | `POST /api/v1/tasks/{id}/retry` | 是 | 重新排队执行失败任务 |
 | `GET /api/v1/dashboard` | 是 | 返回统计、`pushedTasks`、`cloudTasks` 及 `vps` 状态，并唤醒 20s 活跃看版状态 |
