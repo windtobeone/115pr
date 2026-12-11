@@ -18,6 +18,7 @@
   var currentDirCid = '0';
   var currentDirName = '根目录';
   var lastTriggerEl = null;
+  var lastTableSig = '';
 
   /* 1. 主题切换（遵循 HIG：视觉变化自明，不弹多余 Toast） */
   var rootEl = document.documentElement;
@@ -521,7 +522,7 @@
 
     var kw = searchQuery.trim().toLowerCase();
     var hasFilter = Boolean(kw) || activeFilter !== 'all';
-    document.getElementById('btn-clear-filter').classList.toggle('hidden', !hasFilter);
+    document.getElementById('btn-clear-filter').disabled = !hasFilter;
 
     var filtered = list.filter(function (item) {
       if (!matchesFilter(item.stage)) return false;
@@ -531,6 +532,26 @@
         String(item.statusText || '').toLowerCase().indexOf(kw) !== -1 ||
         String(item.failReason || '').toLowerCase().indexOf(kw) !== -1;
     });
+
+    var totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (currentPage > totalPages) currentPage = totalPages;
+    var start = (currentPage - 1) * pageSize;
+    var pageItems = filtered.slice(start, start + pageSize);
+
+    var tableSig = JSON.stringify({
+      tab: activeTab,
+      flt: activeFilter,
+      kw: kw,
+      page: currentPage,
+      size: pageSize,
+      totalAll: list.length,
+      totalFiltered: filtered.length,
+      items: pageItems
+    });
+    if (tableSig === lastTableSig) {
+      return;
+    }
+    lastTableSig = tableSig;
 
     renderPagination(filtered.length);
     var tbody = document.getElementById('task-tbody');
@@ -547,9 +568,6 @@
       }
       return;
     }
-
-    var start = (currentPage - 1) * pageSize;
-    var pageItems = filtered.slice(start, start + pageSize);
 
     tbody.innerHTML = pageItems.map(function (item) {
       var pct = Math.max(0, Math.min(100, Number(item.percent || 0)));
@@ -1056,3 +1074,4 @@
     pollTimer = setInterval(fetchDashboard, 2500);
   }
 })();
+

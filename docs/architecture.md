@@ -50,9 +50,9 @@ u115-vps-relay/
 │   ├── watch_tasks.py            # 终端进度监控 CLI 工具
 │   ├── relay_config.json         # 默认非敏感配置模板
 │   ├── ui/                       # Web Admin HIG 合规项目前端源码（--target 审计目录）
-│   │   ├── index.html            # HIG 壳层页面（Sidebar + Glass Header + 固定列宽表格 + Option A 分页 + Plan B 确认窗）
-│   │   ├── dashboard.css         # 仅引用 --hig-* 语义 Token 的应用样式
-│   │   └── dashboard.js          # 看板交互（事件级滚动锁 + Tab 焦点陷阱 + 单例 Toast + Light/Dark 切换）
+│   │   ├── index.html            # HIG 壳层页面（Sidebar + Glass Header + 固定占位筛选栏 + 固定列宽表格 + Option A 分页 + Plan B 确认窗）
+│   │   ├── dashboard.css         # 仅引用 --hig-* 语义 Token 的防抖应用样式（固定高度空态防塌陷）
+│   │   └── dashboard.js          # 看板交互（签名比对防轮询重绘 + 事件级滚动锁 + Tab 焦点陷阱 + 单例 Toast + Light/Dark 切换）
 │   └── hig/                      # 上游 web-admin-hig 静态资产副本
 │       ├── tokens/hig-tokens.css # Web Admin HIG 设计 Token（Light / Dark）
 │       └── styles/               # hig-base.css + hig-components.css
