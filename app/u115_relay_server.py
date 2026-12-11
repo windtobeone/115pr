@@ -30,7 +30,7 @@ RELAY_DIR = os.path.dirname(os.path.abspath(__file__))
 if RELAY_DIR not in sys.path:
     sys.path.insert(0, RELAY_DIR)
 
-from dashboard_ui import render_dashboard_html  # noqa: E402
+from dashboard_ui import read_ui_asset, render_dashboard_html  # noqa: E402
 
 VERSION = "2.0.0"
 DEFAULT_CONFIG_PATH = os.path.join(RELAY_DIR, "relay_config.json")
@@ -1866,6 +1866,11 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
 
             if path in ("/", "/ui", "/ui/"):
                 self._send_html(200, dashboard_html_bytes)
+                return
+
+            asset_bytes, asset_ctype = read_ui_asset(path)
+            if asset_bytes is not None:
+                self._send_bytes(200, asset_bytes, asset_ctype)
                 return
 
             if path == "/health":

@@ -46,13 +46,20 @@ u115-vps-relay/
 │   └── u115_limits.conf.example           # /etc/nginx/conf.d/u115_limits.conf 限流区配置
 ├── app/
 │   ├── u115_relay_server.py      # 核心 HTTP 服务 + Direct115Engine + RelayStore + AuthRateLimiter
-│   ├── dashboard_ui.py           # 零依赖 Web UI 控制台（门禁 + 扫码/Cookie导入 + 目录选择器/手填CID + 熔断提示）
+│   ├── dashboard_ui.py           # 零依赖 Web UI 入口模板注入器（加载 app/ui/index.html）
 │   ├── watch_tasks.py            # 终端进度监控 CLI 工具
-│   └── relay_config.json         # 默认非敏感配置模板
+│   ├── relay_config.json         # 默认非敏感配置模板
+│   ├── ui/                       # Web Admin HIG 合规项目前端源码（--target 审计目录）
+│   │   ├── index.html            # HIG 壳层页面（Sidebar + Glass Header + 固定列宽表格 + Option A 分页 + Plan B 确认窗）
+│   │   ├── dashboard.css         # 仅引用 --hig-* 语义 Token 的应用样式
+│   │   └── dashboard.js          # 看板交互（事件级滚动锁 + Tab 焦点陷阱 + 单例 Toast + Light/Dark 切换）
+│   └── hig/                      # 上游 web-admin-hig 静态资产副本
+│       ├── tokens/hig-tokens.css # Web Admin HIG 设计 Token（Light / Dark）
+│       └── styles/               # hig-base.css + hig-components.css
 ├── tools/
 │   └── local_tv_login.py         # 零依赖本地家宽一次性 tv 席位扫码推送工具
 └── tests/
-    └── test_vps_e2e.py           # 独立端到端测试套件（VR-01 ~ VR-08）
+    └── test_vps_e2e.py           # 独立端到端测试套件（VR-01 ~ VR-10）
 ```
 
 ---
@@ -64,7 +71,8 @@ u115-vps-relay/
 | 方法与路径 | 鉴权 | 功能描述 |
 | :--- | :--- | :--- |
 | `GET /health` | 否 | 服务健康检查，返回 `execMode`、`workerOnline`、`queuedCount` 及 `vps` 登录/熔断脱敏状态 |
-| `GET /ui` | 门禁 | 实时监控与管理控制台（`U115_ADMIN_AUTH=1` 时不注入默认密钥，先渲染 Token 登录锁） |
+| `GET /ui` | 门禁 | 实时监控与管理控制台（基于 Web Admin HIG 规范，支持 Light/Dark 主题、固定列宽表格、Option A 分页、Plan B 退出确认与单例 Toast；`U115_ADMIN_AUTH=1` 时不注入默认密钥） |
+| `GET /ui/tokens/*`, `/ui/styles/*`, `/ui/dashboard.css`, `/ui/dashboard.js` | 否 | 静态前端 HIG 样式与脚本资源（零密钥、浏览器缓存 `no-cache`） |
 | `POST /api/v1/tasks` | 是 | 提交任务 `{ links[], sourceUrl?, sourceTitle?, wpPathId?, waitMs? }`，同步等待回执（最多 15s）；返回对齐油猴脚本的 `result.code`（`success` / `exists` / `partial` / `need_verify_911` / `need_login` / `error`）及 `successCount`、`existsCount`、`failedCount` |
 | `GET /api/v1/tasks/{id}` | 是 | 查询单条任务详情 |
 | `POST /api/v1/tasks/{id}/retry` | 是 | 重新排队执行失败任务 |

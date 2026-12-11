@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>115 云下载实时进度看板 — VPS 控制台</title>
+  <link rel="stylesheet" href="/ui/tokens/hig-tokens.css" />
+  <link rel="stylesheet" href="/ui/styles/hig-base.css" />
+  <link rel="stylesheet" href="/ui/styles/hig-components.css" />
+  <link rel="stylesheet" href="/ui/dashboard.css" />
+</head>
+<body>
+  <div class="hig-toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div class="hig-tooltip" id="global-tooltip" role="tooltip" aria-hidden="true"></div>
+
+  <!-- 公网访问鉴权门禁 -->
+  <div id="auth-gate" class="gate-page hidden">
+    <div class="hig-card gate-card">
+      <div class="gate-head">
+        <h1 class="hig-section-title">115 云端控制台登录门禁</h1>
+        <span class="hig-badge" data-variant="accent">HTTPS</span>
+      </div>
+      <p class="gate-desc">
+        当前服务运行于公网反代安全模式，请输入您的 <code class="hig-mono">X-Relay-Token</code> 密钥以访问实时进度看板与授权控制台。
+      </p>
+      <div class="hig-field">
+        <label class="hig-label" for="gate-token-input">访问密钥 <span class="hig-required">*</span></label>
+        <input
+          type="password"
+          id="gate-token-input"
+          class="hig-input"
+          autocomplete="current-password"
+          placeholder="输入 X-Relay-Token..."
+        />
+        <div id="gate-err" class="hig-field-msg" data-default-hint=""></div>
+      </div>
+      <div class="hig-actions">
+        <button type="button" class="hig-btn" data-variant="primary" id="gate-login-btn">解锁进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主管理壳层 -->
+  <div id="main-app" class="hig-shell">
+    <aside class="hig-sidebar" id="sidebar" data-collapsed="false" aria-label="主导航">
+      <div class="hig-sidebar-brand">
+        <span class="hig-badge" data-variant="accent">115</span>
+        <span class="hig-nav-text">云下载控制台</span>
+      </div>
+
+      <div class="hig-sidebar-group-label">任务视图</div>
+      <button type="button" class="hig-nav-item" id="nav-pushed" data-nav-tab="pushed" aria-current="page" data-tooltip="本工具推送">
+        <span class="hig-nav-icon" aria-hidden="true">↗</span>
+        <span class="hig-nav-text">本工具推送</span>
+      </button>
+      <button type="button" class="hig-nav-item" id="nav-cloud" data-nav-tab="cloud" data-tooltip="115 云下载列表">
+        <span class="hig-nav-icon" aria-hidden="true">☁</span>
+        <span class="hig-nav-text">115 云下载列表</span>
+      </button>
+
+      <div class="hig-sidebar-group-label">账号与目录</div>
+      <button type="button" class="hig-nav-item hidden" id="nav-qr" data-tooltip="扫码或导入 Cookie">
+        <span class="hig-nav-icon" aria-hidden="true">⌁</span>
+        <span class="hig-nav-text">席位授权</span>
+      </button>
+      <button type="button" class="hig-nav-item hidden" id="nav-dir" data-tooltip="设置默认保存目录">
+        <span class="hig-nav-icon" aria-hidden="true">▤</span>
+        <span class="hig-nav-text">默认目录</span>
+      </button>
+      <a class="hig-nav-item" href="https://115.com/?tab=offline&mode=wangpan" target="_blank" rel="noreferrer" data-tooltip="打开 115 网页版">
+        <span class="hig-nav-icon" aria-hidden="true">↗</span>
+        <span class="hig-nav-text">打开 115 云下载</span>
+      </a>
+
+      <div class="u115-sidebar-foot">
+        <button type="button" class="hig-nav-item" id="theme-toggle-btn" data-tooltip="切换浅色/深色主题">
+          <span class="hig-nav-icon" aria-hidden="true">◐</span>
+          <span class="hig-nav-text" id="theme-toggle-label">切换深色模式</span>
+        </button>
+        <button type="button" class="hig-nav-item" id="collapse-sidebar-btn" data-tooltip="收起或展开侧边栏">
+          <span class="hig-nav-icon" aria-hidden="true">⇄</span>
+          <span class="hig-nav-text">收起侧边栏</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="hig-shell-body">
+      <header class="hig-header hig-glass">
+        <div class="hig-actions">
+          <button type="button" class="hig-btn hig-btn-icon mobile-menu-trigger" data-variant="ghost" data-size="sm" id="mobile-menu-btn" aria-label="展开导航菜单">☰</button>
+          <span class="hig-badge" id="worker-badge" data-variant="warning">
+            <span id="worker-txt">检测连接中...</span>
+          </span>
+        </div>
+        <div class="hig-actions">
+          <button type="button" class="hig-btn hidden" data-variant="secondary" data-size="sm" id="btn-qr">扫码授权 (tv)</button>
+          <button type="button" class="hig-btn hidden" data-variant="secondary" data-size="sm" id="btn-dir">默认目录: 根目录</button>
+          <button type="button" class="hig-btn hidden" data-variant="ghost" data-size="sm" id="btn-logout">退出 115</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="btn-token">更新密钥</button>
+          <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="btn-sync">立即同步 115</button>
+        </div>
+      </header>
+
+      <main class="hig-main">
+        <div class="u115-page-head">
+          <div>
+            <h1 class="hig-page-title">115 云下载实时进度看板</h1>
+          </div>
+        </div>
+
+        <div id="halt-banner" class="hig-banner u115-banner-gap hidden" data-variant="destructive" role="alert">
+          <div>
+            <strong>115 风控熔断停机保护中</strong>：
+            <span id="halt-msg"></span>
+          </div>
+          <div class="hig-actions">
+            <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="btn-halt-qr">重新授权</button>
+            <button type="button" class="hig-btn" data-variant="destructive" data-size="sm" id="btn-reset-halt">解除熔断</button>
+          </div>
+        </div>
+
+        <div class="u115-stats-grid">
+          <div class="hig-card" data-size="compact">
+            <div class="u115-stat-label">正在下载</div>
+            <div class="u115-stat-val hig-tabular-nums" data-tone="accent" id="st-downloading">0</div>
+          </div>
+          <div class="hig-card" data-size="compact">
+            <div class="u115-stat-label">等待 / 排队</div>
+            <div class="u115-stat-val hig-tabular-nums" data-tone="warning" id="st-waiting">0</div>
+          </div>
+          <div class="hig-card" data-size="compact">
+            <div class="u115-stat-label">已完成</div>
+            <div class="u115-stat-val hig-tabular-nums" data-tone="success" id="st-done">0</div>
+          </div>
+          <div class="hig-card" data-size="compact">
+            <div class="u115-stat-label">失败 / 异常</div>
+            <div class="u115-stat-val hig-tabular-nums" data-tone="destructive" id="st-failed">0</div>
+          </div>
+          <div class="hig-card" data-size="compact">
+            <div class="u115-stat-label">剩余配额 / 空间</div>
+            <div class="u115-stat-val u115-stat-val-compact hig-tabular-nums" id="st-quota">--</div>
+          </div>
+        </div>
+
+        <div class="hig-card">
+          <div class="hig-filter-bar">
+            <div class="hig-tabs-segmented" role="tablist" aria-label="任务列表视图">
+              <button type="button" class="tab active" data-tab="pushed" role="tab" aria-selected="true">本工具推送 (<span id="cnt-pushed" class="hig-tabular-nums">0</span>)</button>
+              <button type="button" class="tab" data-tab="cloud" role="tab" aria-selected="false">115 云下载实时列表 (<span id="cnt-cloud" class="hig-tabular-nums">0</span>)</button>
+            </div>
+            <div class="hig-actions">
+              <input type="search" class="hig-input hig-filter-control" id="search-input" data-size="sm" placeholder="搜索文件名或哈希..." aria-label="搜索任务" />
+              <select class="hig-select hig-filter-control" id="status-filter" data-size="sm" style="width: 128px;" aria-label="筛选状态">
+                <option value="all">全部状态</option>
+                <option value="active">进行中</option>
+                <option value="done">已完成</option>
+                <option value="failed">失败 / 异常</option>
+              </select>
+              <button type="button" class="hig-btn hidden" data-variant="ghost" data-size="sm" id="btn-clear-filter">清空筛选</button>
+            </div>
+          </div>
+
+          <div class="hig-table-wrap">
+            <table class="hig-table">
+              <thead>
+                <tr>
+                  <th>任务名称与信息</th>
+                  <th style="width: 136px;">状态</th>
+                  <th class="hig-col-num" style="width: 128px;">进度</th>
+                  <th class="hig-col-num" style="width: 98px;">大小</th>
+                  <th class="hig-col-num" style="width: 98px;">速度</th>
+                  <th class="hig-col-num" style="width: 92px;">更新时间</th>
+                  <th style="width: 168px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="task-tbody">
+                <tr>
+                  <td colspan="7">
+                    <div class="u115-empty-state">正在加载实时进度数据...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="hig-pagination" id="table-pagination">
+            <div class="hig-pagination-meta">
+              <span class="hig-tabular-nums" id="pagination-total">共 0 条记录</span>
+              <select class="hig-select hig-page-size-select" id="page-size-select" data-size="sm" aria-label="每页显示条数">
+                <option value="10" selected>10 条 / 页</option>
+                <option value="20">20 条 / 页</option>
+                <option value="50">50 条 / 页</option>
+              </select>
+            </div>
+            <div class="hig-pagination-pages" id="pagination-pages" aria-label="页码导航"></div>
+          </div>
+        </div>
+
+        <div class="u115-footer-bar">
+          <span id="last-sync">上次 115 云端同步: --</span>
+          <span>自动刷新: 每 2.5 秒（仅看板打开或活跃下载时按需同步 115，零闲置请求）</span>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- 扫码与 Cookie 导入弹窗 -->
+  <div id="qr-modal" class="hig-backdrop hidden" data-state="closed" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="hig-modal" data-size="sm">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="qr-modal-title">115 独立席位授权（零互踢）</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" id="qr-close" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <div class="hig-field">
+          <label class="hig-label" for="qr-slot">独立终端槽位</label>
+          <div class="u115-inline-row">
+            <select id="qr-slot" class="hig-select" style="flex: 1;">
+              <option value="tv">tv（推荐：电视端独立名额）</option>
+              <option value="wechatmini">wechatmini（微信小程序端）</option>
+              <option value="android">android（安卓客户端）</option>
+              <option value="web">web（网页端，可能与同端互踢）</option>
+            </select>
+            <button type="button" class="hig-btn" data-variant="secondary" id="qr-refresh">刷新二维码</button>
+          </div>
+          <div class="hig-field-msg">默认使用 tv 独立席位，与电脑浏览器互不顶号</div>
+        </div>
+
+        <div class="hig-card-subtle u115-qr-stage">
+          <img id="qr-img" class="u115-qr-img hidden" alt="115 扫码二维码" />
+          <div id="qr-status" class="hig-caption">点击「刷新二维码」开始扫码授权</div>
+        </div>
+
+        <div class="u115-divider">
+          <div class="hig-field">
+            <label class="hig-label" for="cookie-import-input">方式二：本地取码 / 手动导入独立席位 Cookie</label>
+            <textarea
+              id="cookie-import-input"
+              class="hig-textarea hig-mono"
+              rows="3"
+              placeholder="UID=...; CID=...; SEID=...; KID=... 或 JSON"
+            ></textarea>
+            <div id="cookie-import-status" class="hig-field-msg" data-default-hint="VPS 无法直连扫码接口时，可在本地运行 python3 tools/local_tv_login.py 推送">VPS 无法直连扫码接口时，可在本地运行 python3 tools/local_tv_login.py 推送</div>
+          </div>
+        </div>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="primary" id="cookie-import-btn">导入 Cookie 授权</button>
+        <button type="button" class="hig-btn" data-variant="secondary" id="qr-cancel-btn">关闭窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 默认离线目录选择弹窗 -->
+  <div id="dir-modal" class="hig-backdrop hidden" data-state="closed" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="dir-modal-title">
+    <div class="hig-modal" data-size="sm">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="dir-modal-title">设置默认云下载保存目录</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" id="dir-close" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <div id="dir-crumbs" class="u115-crumbs"></div>
+        <div id="dir-list" class="u115-dir-list">
+          <div class="u115-empty-state">正在读取 115 目录...</div>
+        </div>
+        <div class="hig-caption" id="dir-current-label">当前路径: 根目录 (0)</div>
+
+        <div class="u115-divider">
+          <div class="hig-field">
+            <label class="hig-label" for="dir-manual-cid">手动指定目录 CID（在线目录不可达时备用）</label>
+            <div class="u115-inline-row">
+              <input type="text" id="dir-manual-cid" class="hig-input" style="width: 132px;" placeholder="目录 CID (如 0)" />
+              <input type="text" id="dir-manual-name" class="hig-input" style="flex: 1; min-width: 120px;" placeholder="显示名称 (可选)" />
+              <button type="button" class="hig-btn" data-variant="secondary" id="dir-manual-save-btn">保存手动目录</button>
+            </div>
+            <div id="dir-manual-status" class="hig-field-msg" data-default-hint="在 115 网页版打开目标文件夹，地址栏 cid= 后的数字即为 CID">在 115 网页版打开目标文件夹，地址栏 cid= 后的数字即为 CID</div>
+          </div>
+        </div>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="primary" id="dir-save-btn">设为默认目录</button>
+        <button type="button" class="hig-btn" data-variant="secondary" id="dir-cancel-btn">关闭窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 密钥更新弹窗 -->
+  <div id="token-modal" class="hig-backdrop hidden" data-state="closed" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="token-modal-title">
+    <div class="hig-modal" data-size="sm">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="token-modal-title">更新中继访问密钥</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" id="token-close" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <div class="hig-field">
+          <label class="hig-label" for="token-modal-input">X-Relay-Token <span class="hig-required">*</span></label>
+          <input type="password" id="token-modal-input" class="hig-input" placeholder="输入新的访问密钥..." />
+          <div id="token-modal-msg" class="hig-field-msg" data-default-hint="保存后将立即用于看板接口校验">保存后将立即用于看板接口校验</div>
+        </div>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="primary" id="token-save-btn">保存密钥</button>
+        <button type="button" class="hig-btn" data-variant="secondary" id="token-cancel-btn">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 破坏性操作二次确认弹窗（Plan B：[取消] 在左且默认获焦，[确认退出] 红色在右） -->
+  <div id="logout-modal" class="hig-backdrop hidden" data-state="closed" data-variant="alert-destructive" aria-hidden="true" role="alertdialog" aria-modal="true" aria-labelledby="logout-modal-title">
+    <div class="hig-modal" data-size="alert">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="logout-modal-title">确认退出 115 席位授权？</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" id="logout-close" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <p class="hig-body" style="margin: 0; color: var(--hig-text-secondary);">
+          退出后将清除服务端持久化的独立席位 Cookie 与当前熔断记录，在重新授权前无法直推新的离线任务。
+        </p>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="secondary" id="logout-cancel-btn">取消</button>
+        <button type="button" class="hig-btn" data-variant="destructive" id="logout-confirm-btn">确认退出</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.__U115_BOOT__ = {
+      token: __TOKEN_JSON__,
+      adminAuth: __ADMIN_AUTH_JSON__,
+      execMode: __EXEC_MODE_JSON__
+    };
+  </script>
+  <script src="/ui/dashboard.js"></script>
+</body>
+</html>

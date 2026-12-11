@@ -1,0 +1,183 @@
+/* Web Admin HIG — Base Baseline Styles (Framework-Agnostic)
+ * Depends on: tokens/hig-tokens.css
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Guarantee HTML hidden attribute overrides author display: flex/grid rules */
+[hidden] {
+  display: none !important;
+}
+
+html {
+  font-size: 16px;
+  scrollbar-gutter: stable;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  font-family: var(--hig-font-sans);
+  font-size: var(--hig-text-body-size);
+  line-height: var(--hig-text-body-line);
+  font-weight: var(--hig-text-body-weight);
+  color: var(--hig-text-primary);
+  background-color: var(--hig-bg-canvas);
+}
+
+/* Lightweight PC Scrollbars (macOS / HIG inspired) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--hig-scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--hig-scrollbar-thumb);
+  border-radius: var(--hig-radius-full);
+}
+
+@media (hover: hover) {
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--hig-scrollbar-thumb-hover);
+  }
+}
+
+/* Global Accessible Focus Ring (NEVER remove without replacement) */
+:focus-visible {
+  outline: 2px solid var(--hig-accent);
+  outline-offset: 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--hig-accent-text);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Typography Roles (Finite 6-step scale) */
+.hig-page-title {
+  margin: 0;
+  font-size: var(--hig-text-page-title-size);
+  line-height: var(--hig-text-page-title-line);
+  font-weight: var(--hig-text-page-title-weight);
+  letter-spacing: var(--hig-text-page-title-tracking);
+  color: var(--hig-text-primary);
+}
+
+.hig-section-title {
+  margin: 0;
+  font-size: var(--hig-text-section-title-size);
+  line-height: var(--hig-text-section-title-line);
+  font-weight: var(--hig-text-section-title-weight);
+  letter-spacing: var(--hig-text-section-title-tracking);
+  color: var(--hig-text-primary);
+}
+
+.hig-card-title {
+  margin: 0;
+  font-size: var(--hig-text-card-title-size);
+  line-height: var(--hig-text-card-title-line);
+  font-weight: var(--hig-text-card-title-weight);
+  letter-spacing: var(--hig-text-card-title-tracking);
+  color: var(--hig-text-primary);
+}
+
+.hig-body {
+  font-size: var(--hig-text-body-size);
+  line-height: var(--hig-text-body-line);
+  font-weight: var(--hig-text-body-weight);
+  letter-spacing: var(--hig-text-body-tracking);
+}
+
+.hig-caption {
+  font-size: var(--hig-text-caption-size);
+  line-height: var(--hig-text-caption-line);
+  font-weight: var(--hig-text-caption-weight);
+  letter-spacing: var(--hig-text-caption-tracking);
+  color: var(--hig-text-secondary);
+}
+
+.hig-mono {
+  font-family: var(--hig-font-mono);
+  font-size: var(--hig-text-mono-size);
+  line-height: var(--hig-text-mono-line);
+  font-weight: var(--hig-text-mono-weight);
+}
+
+/* Mandatory Tabular Numbers for numeric columns & metrics */
+.hig-tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Frosted Glass Material (Allowlist: Sticky Header, Floating Bar, Overlay) */
+.hig-glass {
+  background-color: var(--hig-bg-elevated);
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .hig-glass {
+    background-color: var(--hig-bg-glass);
+    -webkit-backdrop-filter: var(--hig-blur-glass);
+    backdrop-filter: var(--hig-blur-glass);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .hig-glass {
+    background-color: var(--hig-bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Screen Reader Only */
+.hig-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Accessibility: Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

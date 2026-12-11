@@ -11,6 +11,8 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY app/u115_relay_server.py app/dashboard_ui.py app/watch_tasks.py app/relay_config.json /app/
+COPY app/ui /app/ui
+COPY app/hig /app/hig
 
 RUN mkdir -p /app/data
 
