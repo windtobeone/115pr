@@ -431,6 +431,10 @@ class Direct115Engine:
         with self.lock:
             return bool(self.state.get("haltedReason"))
 
+    def is_worker_alive(self):
+        t = self._worker_thread
+        return bool(t is not None and t.is_alive())
+
     def get_default_wp_path_id(self):
         with self.lock:
             return str(self.state.get("defaultWpPathId") or "").strip()
@@ -450,6 +454,7 @@ class Direct115Engine:
             return {
                 "execMode": "direct_115",
                 "loggedIn": logged_in,
+                "workerAlive": self.is_worker_alive(),
                 "appSlot": self.state.get("appSlot") or "tv",
                 "uid": self._masked_uid(self.state.get("uid") or ""),
                 "defaultWpPathId": self.state.get("defaultWpPathId") or "",
@@ -795,13 +800,16 @@ class Direct115Engine:
                 return dict(self._cached_space), None
 
         space_url = f"{self.site_base}/?ct=offline&ac=space&_={now}"
-        res, _ = self._http_json(
-            "GET",
-            space_url,
-            headers={"Referer": f"{self.site_base}/"},
-            use_cookies=True,
-            timeout=15,
-        )
+        try:
+            res, _ = self._http_json(
+                "GET",
+                space_url,
+                headers={"Referer": f"{self.site_base}/"},
+                use_cookies=True,
+                timeout=15,
+            )
+        except Exception as exc:
+            return None, {"code": "space_request_error", "message": f"获取 115 离线签名超时或失败: {exc}"}
         halt = self._inspect_115_auth_or_911(res)
         if halt:
             reason, msg = halt
@@ -1123,27 +1131,31 @@ class Direct115Engine:
 
     def _run_loop(self):
         while not self.stop_event.is_set():
-            store = self.store
-            if store is None:
-                self.stop_event.wait(0.2)
-                continue
-
-            logged_in = self.is_logged_in()
-            halted = self.is_halted()
-
-            if logged_in or halted:
-                task, sync_needed = store.poll_task("vps_direct_115", label="VPS Cloud Direct", timeout_ms=0)
-                if task is not None:
-                    status, result_payload = self._submit_task_direct(task)
-                    store.submit_result(task["id"], "vps_direct_115", status, result_payload)
-                    if status == "done":
-                        self.sync_cloud_once()
+            try:
+                store = self.store
+                if store is None:
+                    self.stop_event.wait(0.2)
                     continue
-                if sync_needed and logged_in and not halted:
-                    self.sync_cloud_once()
 
-            with self.lock:
-                self.wake_cond.wait(timeout=0.5)
+                logged_in = self.is_logged_in()
+                halted = self.is_halted()
+
+                if logged_in or halted:
+                    task, sync_needed = store.poll_task("vps_direct_115", label="VPS Cloud Direct", timeout_ms=0)
+                    if task is not None:
+                        status, result_payload = self._submit_task_direct(task)
+                        store.submit_result(task["id"], "vps_direct_115", status, result_payload)
+                        if status == "done":
+                            self.sync_cloud_once()
+                        continue
+                    if sync_needed and logged_in and not halted:
+                        self.sync_cloud_once()
+
+                with self.lock:
+                    self.wake_cond.wait(timeout=0.5)
+            except Exception as exc:
+                print(f"[Direct115Worker] loop error: {exc}", file=sys.stderr, flush=True)
+                self.stop_event.wait(1.0)
 
 
 class RelayStore:
@@ -1248,6 +1260,7 @@ class RelayStore:
         return (
             self.exec_mode == "direct_115"
             and self.direct115 is not None
+            and self.direct115.is_worker_alive()
             and self.direct115.is_logged_in()
             and not self.direct115.is_halted()
         )
@@ -1856,6 +1869,18 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
                     timeout_ms = int((qs.get("timeoutMs") or ["20000"])[0])
                 except ValueError:
                     timeout_ms = 20000
+                if exec_mode == "direct_115":
+                    wait_sec = min(20.0, max(0.0, timeout_ms / 1000.0))
+                    if direct115 is not None and wait_sec > 0:
+                        direct115.stop_event.wait(timeout=wait_sec)
+                    self._send_json(200, {
+                        "ok": True,
+                        "task": None,
+                        "syncRequested": False,
+                        "ignoredMode": "direct_115",
+                        "timestamp": now_ms(),
+                    })
+                    return
                 task, sync_req = store.poll_task(worker_id, label=label, timeout_ms=timeout_ms)
                 self._send_json(200, {
                     "ok": True,
@@ -1918,6 +1943,9 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
                 return
 
             if path == "/api/v1/worker/result":
+                if exec_mode == "direct_115":
+                    self._send_json(409, {"ok": False, "error": "direct_115_mode", "message": "服务端处于 direct_115 模式，拒绝外部 Worker 回执"})
+                    return
                 task_id = str(body.get("taskId") or "").strip()
                 worker_id = str(body.get("workerId") or "").strip()
                 status = str(body.get("status") or "done").strip()
@@ -1933,6 +1961,9 @@ def make_handler(store, required_token, admin_auth=False, direct115=None, exec_m
                 return
 
             if path == "/api/v1/worker/sync_cloud":
+                if exec_mode == "direct_115":
+                    self._send_json(409, {"ok": False, "error": "direct_115_mode", "message": "服务端处于 direct_115 模式，拒绝外部 Worker 同步覆盖"})
+                    return
                 worker_id = str(body.get("workerId") or "").strip()
                 res = store.sync_cloud_tasks(worker_id, body)
                 self._send_json(200, res)

@@ -11,6 +11,7 @@
 - VR-06: app/watch_tasks.py --once 环境变量/配置终端进度输出验证
 - VR-07: 防爆破限流 (429 rate_limited)、状态文件 0600 权限与目录浏览 30s 缓存验证
 - VR-08: 本地 tv 取码导入闭环（import_cookies 校验 + tools/local_tv_login.py 推送后直推成功）
+- VR-09: Direct115Worker 瞬时网络异常防崩与 direct_115 模式外部 worker/poll 抢单隔离验证
 """
 
 import base64
@@ -297,6 +298,7 @@ def run_vps_direct_e2e():
         "last_cookie": "",
         "task_lists_hits": 0,
         "files_hits": 0,
+        "space_drop_once": False,
     }
 
     class MockVps115Handler(http.server.BaseHTTPRequestHandler):
@@ -339,6 +341,10 @@ def run_vps_direct_e2e():
                 return
 
             if parsed.path == "/" and (qs.get("ct") or [""])[0] == "offline" and (qs.get("ac") or [""])[0] == "space":
+                if mock_state.get("space_drop_once"):
+                    mock_state["space_drop_once"] = False
+                    self.connection.close()
+                    return
                 cookie = self.headers.get("Cookie", "")
                 if "UID=987654_A1_1" not in cookie:
                     self._send(200, json.dumps({"state": False, "errcode": 99, "error_msg": "请登录"}))
@@ -817,6 +823,56 @@ def run_vps_direct_e2e():
             assert c_tk2 == 200 and tk2["task"]["status"] == "done"
 
         run_case("VR-08", "本地 tv 取码导入闭环 (import_cookies + tools/local_tv_login.py)", tc_vr08)
+
+        def tc_vr09():
+            # 1. direct_115 模式下，外部浏览器 worker/poll 不可抢单，worker/result 返回 409
+            c_wp, wp = http_json(
+                f"{vps_url}/api/v1/worker/poll?workerId=w115_rogue&timeoutMs=50",
+                headers={"X-Relay-Token": TEST_TOKEN},
+            )
+            assert c_wp == 200 and wp["task"] is None and wp["syncRequested"] is False, f"unexpected wp: {c_wp} {wp}"
+            assert wp.get("ignoredMode") == "direct_115", f"missing ignoredMode: {wp}"
+
+            c_wr, wr = http_json(
+                f"{vps_url}/api/v1/worker/result",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={"taskId": "tsk_1", "workerId": "w115_rogue", "status": "failed", "result": {}},
+            )
+            assert c_wr == 409 and wr.get("error") == "direct_115_mode", f"unexpected wr: {c_wr} {wr}"
+
+            # 2. 模拟 115.com/?ct=offline&ac=space 瞬时断连异常，验证 Direct115Worker 线程不退出
+            with vps_srv._direct115_engine.lock:
+                vps_srv._direct115_engine._cached_space["fetchedAt"] = 0
+            with vps_srv._direct115_engine.store.lock:
+                vps_srv._direct115_engine.store.cloud_snapshot["updatedAt"] = 0
+            mock_state["space_drop_once"] = True
+            c_ref, _ = http_json(
+                f"{vps_url}/api/v1/dashboard/refresh",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={},
+            )
+            assert c_ref == 200, f"refresh failed: {c_ref}"
+            for _ in range(25):
+                if not mock_state["space_drop_once"]:
+                    break
+                time.sleep(0.05)
+            assert mock_state["space_drop_once"] is False, "sync_cloud_once did not hit space_drop_once"
+
+            c_st, st = http_json(f"{vps_url}/api/v1/115/status", headers={"X-Relay-Token": TEST_TOKEN})
+            assert c_st == 200 and st.get("workerAlive") is True and st.get("haltedReason") == "", f"bad status: {st}"
+
+            # 3. 异常恢复后直推任务仍正常成功
+            c_tk3, tk3 = http_json(
+                f"{vps_url}/api/v1/tasks",
+                method="POST",
+                headers={"X-Relay-Token": TEST_TOKEN},
+                body={"links": ["magnet:?xt=urn:btih:7777777777888888888899999999990000000000"], "waitMs": 6000},
+            )
+            assert c_tk3 == 200 and tk3["task"]["status"] == "done", f"task failed: {tk3}"
+
+        run_case("VR-09", "Direct115Worker 异常防崩与 direct_115 模式外部 Worker 隔离验证", tc_vr09)
     finally:
         vps_srv.shutdown()
         vps_srv.server_close()

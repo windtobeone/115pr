@@ -19,7 +19,7 @@ flowchart LR
 ```
 
 ### 核心特性
-1. **默认云端直推（`U115_EXEC_MODE=direct_115`）**：容器内 `Direct115Engine` 串行消费 `queued` 任务队列，利用持久化独立终端 Cookie 直接提交 `/?ct=offline&ac=space` 与 `/web/lixian/?ct=lixian&ac=add_task_url(s)`。同时向后兼容 `worker_relay` 模式供特殊调试。
+1. **默认云端直推（`U115_EXEC_MODE=direct_115`）**：容器内 `Direct115Engine` 串行消费 `queued` 任务队列，利用持久化独立终端 Cookie 直接提交 `/?ct=offline&ac=space` 与 `/web/lixian/?ct=lixian&ac=add_task_url(s)`。工作线程内置网络异常捕获与退避保护，避免偶发超时导致后台消费线程退出；`direct_115` 模式下 `/api/v1/worker/poll` 禁止向外部浏览器 Worker 派发任务，防止抢单错配。同时保留 `worker_relay` 模式供特殊调试切换。
 2. **独立席位扫码零互踢（支持本地辅助取码导入）**：默认使用 `tv`（电视端）独立名额，支持 `wechatmini`、`alipaymini`、`android`、`linux`、`web`，与桌面端 115 官方浏览器 / Chrome 网页端零互踢共存。当 VPS 出口被 `qrcodeapi.115.com` / `webapi.115.com` 高防拦截时，可通过 `tools/local_tv_login.py` 在本地家宽获取 `tv` 独立席位 Cookie 并经 `POST /api/v1/115/import_cookies` 推送至服务端，或在 `/ui` 手动导入 Cookie 与手动填入默认保存目录 `wpPathId`。
 3. **严格 911 / 99 零重试熔断**：只要任何 115 接口返回 `errcode=911` 或 `99`（或发生 HTML 登录跳转），立即进入熔断停机状态（`haltedReason` 落盘持久化），拒绝继续触发任何 115 写请求或自动重试，直到用户重新扫码或显式调用 `/api/v1/115/reset_halt`。
 4. **闲置零请求与节流保护**：写操作严格串行且间隔 `>= 1.5s`；仅在 `/ui` 活跃查看或存在提交/活跃下载窗口内按 `>= 20s` 节流同步 `task_lists`，空闲状态 0 请求；目录浏览 `GET /api/v1/115/dirs` 具备 `30s` 短期内存缓存，避免 `/ui` 连续点选重复触发上游请求。
@@ -71,7 +71,7 @@ u115-vps-relay/
 | `GET /api/v1/dashboard` | 是 | 返回统计、`pushedTasks`、`cloudTasks` 及 `vps` 状态，并唤醒 20s 活跃看版状态 |
 | `POST /api/v1/dashboard/refresh` | 是 | 手动触发一次云端 `task_lists` 同步（节流 `>= 3s`） |
 | `GET /api/v1/stats` | 是 | 返回队列计数与最近 20 条记录 |
-| `GET /api/v1/115/status` | 是 | 返回当前独立席位授权状态、脱敏 `uid`、默认目录与 `haltedReason` |
+| `GET /api/v1/115/status` | 是 | 返回当前独立席位授权状态、线程存活 `workerAlive`、脱敏 `uid`、默认目录与 `haltedReason` |
 | `GET /api/v1/115/qr/start?app=tv` | 是 | 向 `qrcodeapi.115.com` 申请扫码会话并缓存签名 |
 | `GET /api/v1/115/qr/image?uid=...` | 是 | 代理返回官方二维码 PNG 图片流（前端通过 Blob URL 安全展示） |
 | `GET /api/v1/115/qr/poll?uid=...` | 是 | 轮询扫码确认状态；`status=2` 时自动调用 `passportapi` 换取并持久化 Cookie |
@@ -80,7 +80,7 @@ u115-vps-relay/
 | `GET /api/v1/115/dirs?cid=0` | 是 | 调用 `webapi.115.com/files` 列出目录树供选择默认云下载位置（同 `cid` 内存缓存 `30s`） |
 | `POST /api/v1/115/default_dir` | 是 | 持久化默认离线目录 `{ wpPathId, wpPathName }` |
 | `POST /api/v1/115/reset_halt` | 是 | 解除 911 / 99 风控熔断停机锁 |
-| `GET /api/v1/worker/poll` / `POST /api/v1/worker/result` / `POST /api/v1/worker/sync_cloud` | 是 | 保留的 `worker_relay` 兼容接口 |
+| `GET /api/v1/worker/poll` / `POST /api/v1/worker/result` / `POST /api/v1/worker/sync_cloud` | 是 | `worker_relay` 模式兼容接口（`direct_115` 模式下 `/worker/poll` 不派发任务，防止外部浏览器抢单） |
 
 ---
 
@@ -112,3 +112,4 @@ u115-vps-relay/
 - **VR-06**：CMD 实时终端 `app/watch_tasks.py --once` 读取环境变量/配置输出进度状态验证
 - **VR-07**：公网安全加固验证 — 连续 `10` 次无效 Token 触发 `429 rate_limited` 锁定且独立来源 IP 不受影响、成功请求重置计数、状态文件 `0600` 权限收敛，以及 `list_dirs` `30s` 缓存命中验证
 - **VR-08**：本地 `tv` 取码导入闭环验证 — `POST /api/v1/115/import_cookies` 校验与 `tools/local_tv_login.py` 本地扫码换取 `tv` Cookie 推送至 VPS 后直推成功
+- **VR-09**：线程防崩与模式隔离验证 — `115.com/?ct=offline&ac=space` 瞬时超时不导致 `Direct115Worker` 线程退出（后续任务恢复正常直推），且 `direct_115` 模式下 `/api/v1/worker/poll` 不会向外部浏览器 Worker 派发任务

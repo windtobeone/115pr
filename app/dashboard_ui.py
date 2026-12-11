@@ -445,6 +445,9 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           if (d.vps.haltedReason) {
             dot.className = 'dot off';
             wtxt.textContent = 'VPS 风控熔断 (' + d.vps.haltedReason + ')';
+          } else if (d.vps.loggedIn && d.vps.workerAlive === false) {
+            dot.className = 'dot off';
+            wtxt.textContent = 'VPS 后台工作线程离线';
           } else if (d.vps.loggedIn) {
             dot.className = 'dot ok';
             wtxt.textContent = 'VPS 云端直连在线 (' + (d.vps.appSlot || 'tv') + (d.vps.uid ? ' · ' + d.vps.uid : '') + ')';
